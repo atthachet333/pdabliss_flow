@@ -1,6 +1,6 @@
 # EP03 quality gates
 
-_Final local run: 2026-11-29 20:03 (Asia/Bangkok), DESKTOP-SBHSUSC, Windows PowerShell 5.1,
+_Final local runs: 2026-11-29 20:03 (implementation checkpoint) and 21:16 (closure checkpoint), identical results (Asia/Bangkok), DESKTOP-SBHSUSC, Windows PowerShell 5.1,
 Node 24.15.0, npm 11.12.1 (strict checks with npm 11.21.3), MariaDB 12.3.2._
 
 ```powershell

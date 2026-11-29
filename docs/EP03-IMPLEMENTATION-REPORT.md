@@ -1,6 +1,26 @@
 # EP03 implementation report — Smart Notification Engine, LINE Integration, Sally & Owner Control
 
-_Condominium workstation DESKTOP-SBHSUSC, 2026-11-29. Baseline `c753a75` (EP02 closure)._
+_Condominium workstation DESKTOP-SBHSUSC, 2026-11-29. Baseline `c753a75` (EP02 closure);
+implementation checkpoint `8e51304`; closure checkpoint recorded in this document's commit._
+
+**Verdict: EP03 — LOCAL PASS / REAL LINE DELIVERY VERIFIED / REMAINING ACCEPTANCE PARTIAL —
+CHECKPOINT.** Not production-ready; EP04 and EP05 require separate owner authorization.
+
+## Closure (owner decision, 29 Nov 2026)
+
+- One real Sally Flex reminder was delivered to the owner's iPhone (LINE HTTP 200, urgent
+  template, avatar, working deep link), with no duplicate after a worker restart. LINE usage
+  0 → 1 of 300, matching FLOW's ledger. Details: [final acceptance](EP03-FINAL-ACCEPTANCE.md).
+- Not verified on real LINE (owner-reported or not exercised): cancellation (L08) and paid-bill
+  (L09) suppression, acknowledged resume after emergency stop (L10), follow/unfollow events
+  (L13), group delivery, and every multi-user case. The second LINE account is blocked by the
+  LINE Login channel's _Developing_ status; real multi-user acceptance moves to the production
+  pilot, while EP04 must still verify multi-user security independently.
+- Findings recorded for EP04/EP05: workstation clock **+30.1 s** and not NTP-synchronized
+  (reminders fired ~30 s early); Phase A cleanup timestamps stored +7 h (script fixed).
+- Rich menu uploaded and verified, **not default**. Session shut down; LINE console
+  restoration (LIFF endpoint, Use webhook OFF) awaits owner confirmation.
+- Consolidated backlog: [EP04 handover](EP04-HANDOVER.md).
 
 ## Summary
 

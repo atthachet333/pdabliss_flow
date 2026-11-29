@@ -92,6 +92,23 @@ the EP03 verifier (gate V13):
 - audit evidence preserved (14 → 15 rows, the new one records the quarantine);
 - LINE consumption: no message was sent (no outbound capability was running).
 
+### 5a. Defect found at closure — timestamps written +7 h
+
+The cleanup script used the raw MariaDB driver, which by default converts JavaScript dates with
+the workstation's local offset. The timestamps it wrote (`cancelledAt`, `updatedAt`,
+`calculatedAt`, `revokedAt`, `archivedAt` and the `ep03.synthetic_quarantine` audit row's
+`createdAt`) are therefore stored as 18:54 instead of 11:54 UTC. Counts, states and every other
+row are unaffected; the application itself (Prisma) writes correct UTC. The script now sets
+`timezone: 'Z'`. The audit row was deliberately **not** rewritten (audit records are
+append-only); this note is the correction record.
+
+### 5b. EP03 session test data (closure, 29 Nov 2026)
+
+Exact manifest of synthetic EP03 records in `pdabliss_flow_dev`: one appointment, "EP03 ทดสอบ
+Sally" (created 20:53:12, cancelled by the owner 20:58:02), 3 reminder rules (all CANCELLED),
+1 delivery (ACCEPTED — kept as evidence). Future eligible reminders: **0**; pending / retryable
+deliveries: **0**. No change was needed or made. Delivery control was left in EMERGENCY_STOP.
+
 ## 6. Defence in depth
 
 The EP03 migration seeds `notification_control.quarantineBefore = 2026-11-29 19:00

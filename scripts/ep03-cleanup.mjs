@@ -76,6 +76,10 @@ async function connect() {
     password: decodeURIComponent(u.password),
     database: db,
     connectTimeout: 5000,
+    // DATETIME columns hold UTC. Without this the driver converts JS Dates with the local
+    // (Asia/Bangkok) offset — the 2026-11-29 run stored its timestamps +7 h (documented in
+    // docs/EP03-DATA-CLEANUP.md §5a; counts and states were unaffected).
+    timezone: 'Z',
     initSql: "SET time_zone = '+00:00'",
   });
   const [who] = await c.query('SELECT DATABASE() AS db');

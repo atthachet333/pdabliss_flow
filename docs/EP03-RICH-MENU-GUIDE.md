@@ -54,6 +54,10 @@ changes the existing menu without a separate, explicit authorization.
 
 ## EP03 status
 
-Not uploaded and not activated: final artwork approval and activation authorization are
-pending (see EP03-FINAL-ACCEPTANCE.md). Real-device verification of the six routes is an
-owner checklist item once activated.
+**Uploaded, not activated** (owner authorization "upload only, not default", 29 Nov 2026):
+`richmenu-961bb231bfc1262c1952a3b1c3f91874`, image HTTP 200. Read back from LINE: six areas
+with the expected bounds and LIFF links; stored image byte-identical to the candidate
+(SHA-256 `459a9423229ccd3a09ead3270dd923bdd16f21e279a8e93dcdb7ed22e9aef6ee`). The OA has **no
+default rich menu**, so nothing changed for users. Final artwork approval, `set-default` and
+real-device verification of the six routes remain pending (EP04 P11). Rollback after a future
+activation: `clear-default --execute --confirm=clear` (there was no previous default).

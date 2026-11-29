@@ -1,50 +1,58 @@
-# EP04 handover — Senior QA, Security & Reliability
+# EP04 handover — consolidated Senior QA, Security, Reliability and Polish
 
-_Prepared at the end of EP03 (2026-11-29). EP04 is **not started** and needs separate owner
-authorization. EP05 (production) needs every mandatory gate below to pass first._
+_Prepared at EP03 closure (2026-11-29). EP04 is **not started** and needs separate owner
+authorization. EP05 (controlled production deployment) requires every release-blocking item
+below to be closed. Real-user acceptance that needs additional LINE accounts moves to the
+post-deployment controlled pilot; that deferral is **not** a waiver of any security gate._
 
-## 1. What EP03 delivers (to be independently re-verified in EP04)
+Roadmap: EP00 complete · EP01 complete · EP02 implementation complete, local pass, real-LINE
+partial · **EP03 checkpoint closed** (LOCAL PASS / REAL LINE DELIVERY VERIFIED / REMAINING
+ACCEPTANCE PARTIAL) · EP04 consolidated QA, security, reliability, polish · EP05 controlled
+production deployment · post-deployment real-user acceptance and pilot.
 
-- MariaDB-backed notification queue, worker (`apps/worker`), send-time eligibility, retry with
-  stable LINE retry keys, lease recovery, quota reservations, pause / resume / emergency stop.
-- Signed webhook processing for follow / unfollow / join / leave / member events, friend
-  registry, group reject / unlink.
-- Sally Flex family (six reminder layouts + change / cancel templates), preview gallery.
-- Administration Center connected to real data (queue, deliveries, plan, quota ledger,
-  friends, worker health); user-facing delivery status on appointment detail.
-- Rich menu spec validation and guarded management CLI (artwork approval + activation pending).
-- Evidence: [quality gates](EP03-QUALITY-GATES.md), [final acceptance](EP03-FINAL-ACCEPTANCE.md).
+## A. Release-blocking — security, privacy and reliability (must pass before EP05)
 
-## 2. Release blockers carried forward (security / privacy / reliability — not cosmetic)
+| ID  | Area                                              | Required in EP04                                                                                                                                                                                                                                                                                                                                                                                                                    | Origin            |
+| --- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| S1  | Multi-user authorization and privacy              | independent re-verification (automated + review) of the 9-role matrix, private / selected / workspace visibility, cross-workspace isolation, Activity / delivery redaction, raw-id protection, admin privilege escalation; real second-account check moves to the pilot (LINE Login _Developing_ restriction)                                                                                                                       | EP02 AUTH01, EP03 |
+| S2  | Invitations and offboarding                       | redemption single-use and **replay**, expiry; suspend / revoke / reactivate with reviewed memberships; queued deliveries suppressed and never revived                                                                                                                                                                                                                                                                               | EP02, EP03        |
+| S3  | Sessions and re-authentication                    | session restoration, logout / re-login, idle and absolute expiry, recent-LINE-login gate on privileged actions (incl. notification control)                                                                                                                                                                                                                                                                                         | EP02              |
+| S4  | Webhook                                           | signature, replay / redelivery, out-of-order follow/unfollow, transactional processing, bounded responses; **real follow/unfollow events not yet observed** (L13)                                                                                                                                                                                                                                                                   | EP03              |
+| R1  | Notification delivery and suppression             | real cancellation (L08) and paid-bill (L09) suppression, rescheduling, superseded instants, revive after paid → unpaid, quarantine; one real delivery verified in EP03                                                                                                                                                                                                                                                              | EP03              |
+| R2  | Worker concurrency, idempotency, recovery         | multi-worker claims (tested on two pools), lease recovery after crash mid-send, stable retry keys, 409 handling, `DELIVERY_UNCERTAIN`; restart / database-outage drills; graceful shutdown on the production supervisor (Windows hidden processes could only be hard-stopped in EP03)                                                                                                                                               | EP03              |
+| R3  | Emergency stop and acknowledged resume            | pause / resume / emergency stop under load; **acknowledged resume not exercised on the real device** (L10 partial); in-flight behaviour documented                                                                                                                                                                                                                                                                                  | EP03              |
+| R4  | Quota accounting and hard limits                  | reservation concurrency, provider reporting delay, monthly rollover, 100 % stop, group per-recipient billing with real member counts, no automatic upgrade                                                                                                                                                                                                                                                                          | EP03              |
+| R5  | **Clock synchronization and scheduling accuracy** | the EP03 workstation clock was **+30.1 s** fast, Windows Time _not synchronized_ (Local CMOS Clock) → reminders fired ~30 s early. Gates: verify NTP sync on the production host; UTC / Asia/Bangkok conversion tests; no premature dispatch beyond tolerance; clock-drift detection (e.g. compare with the LINE `Date` header) surfaced in `/admin/health`; define safe worker behaviour when clock accuracy cannot be established | EP03              |
+| R6  | Recurrence and bill regression                    | month-end, leap day, series THIS / FUTURE / ALL edits, recurring cancellation, bill paid / unpaid on real data (EP02 real-LINE items)                                                                                                                                                                                                                                                                                               | EP02              |
+| R7  | Database backup and restore                       | restore drill into a scratch database; checksum verification; production backup schedule and retention; restore runbook                                                                                                                                                                                                                                                                                                             | EP02/EP03         |
+| R8  | Production readiness and rollback                 | dedicated `pdabliss_flow` DB and least-privilege accounts, migrations, PM2 for API + worker, named tunnel, permanent LIFF endpoint, signed webhook, outbound mode gate (PRODUCTION currently refused by design), monitoring of the worker heartbeat, rollback plan                                                                                                                                                                  | roadmap           |
+| R9  | Group delivery                                    | approved test group, privacy-safe content, unlink behaviour (L11) — pilot or controlled EP05 smoke                                                                                                                                                                                                                                                                                                                                  | EP03              |
+| R10 | Dependency and secret hygiene                     | both npm audits, file / configured-value / Git-history scans on every release                                                                                                                                                                                                                                                                                                                                                       | standing          |
 
-| ID  | Item                                                                                                                                         | Why it matters                                      |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| B1  | AUTH01 — second real LINE account: login, approval, invitation redemption **and replay**                                                     | multi-user authentication never verified on devices |
-| B2  | Multi-user privacy on real devices (private / selected / workspace visibility, member colours seen by another member)                        | privacy guarantees only automated so far            |
-| B3  | Real-account offboarding: suspend, revoke, reactivate with reviewed memberships; queued deliveries suppressed                                | offboarding verified only with synthetic accounts   |
-| B4  | Session restoration, logout and re-login on iPhone LINE                                                                                      | EP02 open item                                      |
-| B5  | Real group delivery: approved test group, privacy-safe content, member-count billing, unlink                                                 | needs a separate approved group and participants    |
-| B6  | Real-LINE items still open from EP02: whole-series edit, recurring cancellation, bill paid → unpaid                                          | EP02-FINAL-ACCEPTANCE register                      |
-| B7  | Any EP03 real-LINE case marked NOT TESTED / DEFERRED in EP03-FINAL-ACCEPTANCE.md                                                             | see that register                                   |
-| B8  | Rich menu: approve final artwork, activate, verify six routes on iPhone                                                                      | not activated in EP03                               |
-| B9  | Independent review of webhook replay, queue races, quota concurrency, emergency stop under load, worker / DB restart, backup + restore drill | EP04 brief                                          |
+## B. Non-blocking — visual polish and presentation
 
-## 3. EP04 polish backlog (cosmetic / usability — unchanged from EP02)
+| ID  | Item                                                                                                                                                                                                       | Origin               |
+| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| P1  | Compact mobile greeting and dashboard                                                                                                                                                                      | EP04-POLISH-BACKLOG  |
+| P2  | Header and vertical spacing                                                                                                                                                                                | EP04-POLISH-BACKLOG  |
+| P3  | Sticky Save and on-screen keyboard regression on iPhone                                                                                                                                                    | RD02                 |
+| P4  | Toast placement                                                                                                                                                                                            | RD05                 |
+| P5  | Chronological reminder ordering                                                                                                                                                                            | owner review         |
+| P6  | Member colour indicators on one's own items                                                                                                                                                                | owner review         |
+| P7  | Bill-specific wording throughout                                                                                                                                                                           | owner review         |
+| P8  | Calendar readability                                                                                                                                                                                       | owner review         |
+| P9  | Administration Center polish **ADM01, ADM02, ADM04, ADM05, ADM06, ADM07**                                                                                                                                  | owner desktop review |
+| P10 | Production labels and version strings (`0.3.0-ep03`, EP-era log labels)                                                                                                                                    | owner review         |
+| P11 | Rich menu: approve final artwork (candidate uploaded as `richmenu-961bb231…`, inactive); concept labels "เพิ่มนัดหมาย" / "กลุ่มของฉัน" vs brief "สร้างนัด" / "กลุ่ม"; activation and six-route check on iPhone (L12) | EP03                 |
+| P12 | Flex presentation review on more devices (device font differs from the preview)                                                                                                                            | EP03                 |
 
-From [EP04-POLISH-BACKLOG.md](EP04-POLISH-BACKLOG.md): P1 compact mobile greeting, P2 header
-and vertical spacing, P3 sticky Save / on-screen keyboard regression, P4 toast placement, P5
-chronological reminder ordering, P6 member colour indicators on one's own items, P7
-bill-specific wording, P8 calendar readability, P9 Administration Center polish **ADM01,
-ADM02, ADM04, ADM05, ADM06, ADM07**, P10 production labels (version strings now `0.3.0-ep03`).
+Security or reliability items must never be reclassified into section B.
 
-EP03 additions (cosmetic only): the rich-menu concept labels "เพิ่มนัดหมาย" / "กลุ่มของฉัน" vs
-the brief's "สร้างนัด" / "กลุ่ม"; Flex rendering on real devices uses the device font.
+## C. State handed over
 
-## 4. Operational notes for EP04 / EP05
-
-- Default outbound mode is `DISABLED`; `PRODUCTION` is refused by the worker until EP05 code
-  enables it behind the release gate.
-- `notification_control.quarantineBefore` blocks EP02-era records; production starts empty.
-- The worker needs a supervisor in production (PM2 in EP05) and its own monitoring of the
-  heartbeat; the Administration Center shows "not running" honestly when it stops.
-- Follower-id listing needs a verified/premium OA; FLOW does not upgrade the account.
+- Code: EP03 checkpoint on `main` (see [quality gates](EP03-QUALITY-GATES.md)).
+- Development database: EP02 synthetic data quarantined; one EP03 test appointment (cancelled,
+  delivery evidence kept); delivery control in **EMERGENCY_STOP**; LINE usage 1/300.
+- LINE console: rich menu uploaded, not default; LIFF endpoint and Use webhook restoration
+  **pending owner confirmation** ([acceptance §4](EP03-FINAL-ACCEPTANCE.md)).
+- Known data defect (dev only, documented): Phase A cleanup timestamps stored +7 h; script fixed.
