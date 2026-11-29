@@ -6,6 +6,7 @@
  *  - Send permission = workspace ADMIN of the mapped workspace, or an explicit grant.
  *  - LINE ids never leave the API.
  */
+import { suppressQueuedForDestination } from '../notifications/reconcile.js';
 import { type Clock, badRequest, forbidden, newId, notFound } from '../core/context.js';
 import type { DestinationRow, Store } from '../store/types.js';
 import { audit } from './audit.js';
@@ -124,6 +125,8 @@ export class DestinationService {
         now,
       );
       if (!updated) throw notFound();
+      if (updated.status !== 'ACTIVE' || updated.workspaceId !== d.workspaceId)
+        await suppressQueuedForDestination(tx, id, 'destination-inactive', now);
       await audit(tx, {
         actorUserId: actor.user.id,
         action: 'destination.configured',
@@ -178,10 +181,10 @@ export class DestinationService {
   }
 
   /** Webhook group lifecycle. Idempotent; redeliveries never duplicate registrations. */
-  async onGroupEvent(kind: 'join' | 'leave', groupId: string): Promise<void> {
+  async onGroupEvent(kind: 'join' | 'leave', groupId: string, within?: Store): Promise<void> {
     if (!/^C[0-9a-f]{32}$/.test(groupId)) return;
     const now = this.clock();
-    await this.store.transaction(async (tx) => {
+    await (within ?? this.store).transaction(async (tx) => {
       const d = await tx.getDestinationByTarget(groupId);
       if (kind === 'join') {
         if (!d) {
@@ -205,6 +208,7 @@ export class DestinationService {
             at: now,
           });
         } else if (d.status === 'REMOVED') {
+          // (queued deliveries were already suppressed when the bot left)
           // Rejoined: requires a fresh owner registration.
           await tx.updateDestination(d.id, { status: 'PENDING', lastEventAt: now }, now);
           await audit(tx, {
@@ -219,6 +223,7 @@ export class DestinationService {
         }
       } else if (d && d.status !== 'REMOVED') {
         await tx.updateDestination(d.id, { status: 'REMOVED', lastEventAt: now }, now);
+        await suppressQueuedForDestination(tx, d.id, 'destination-inactive', now);
         await audit(tx, {
           actorUserId: null,
           action: 'group.left',
@@ -227,6 +232,73 @@ export class DestinationService {
           at: now,
         });
       }
+    });
+  }
+
+  /** memberJoined / memberLeft: records activity only (membership in LINE ≠ FLOW access). */
+  async onGroupMembers(groupId: string, within?: Store): Promise<string | null> {
+    if (!/^C[0-9a-f]{32}$/.test(groupId)) return null;
+    const now = this.clock();
+    const store = within ?? this.store;
+    const d = await store.getDestinationByTarget(groupId);
+    if (!d || d.kind !== 'GROUP') return null;
+    await store.updateDestination(d.id, { lastEventAt: now }, now);
+    return d.id;
+  }
+
+  /** Owner: reject a pending group (never linked, never a destination). */
+  async reject(actor: Actor, id: string): Promise<DestinationView> {
+    if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
+    const now = this.clock();
+    return this.store.transaction(async (tx) => {
+      const d = await tx.getDestination(id);
+      if (!d || d.kind !== 'GROUP') throw notFound();
+      if (d.status === 'ACTIVE') throw badRequest('UNLINK_FIRST');
+      const updated = await tx.updateDestination(
+        id,
+        { status: 'DISABLED', workspaceId: null },
+        now,
+      );
+      if (!updated) throw notFound();
+      await suppressQueuedForDestination(tx, id, 'destination-inactive', now);
+      await audit(tx, {
+        actorUserId: actor.user.id,
+        action: 'group.rejected',
+        resourceType: 'destination',
+        resourceId: id,
+        meta: { fromStatus: d.status, toStatus: 'DISABLED' },
+        at: now,
+      });
+      return toDestinationView(updated, actor.user.id);
+    });
+  }
+
+  /** Owner: unlink a group from its workspace. Queued deliveries to it are suppressed at send time. */
+  async unlink(actor: Actor, id: string): Promise<DestinationView> {
+    if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
+    const now = this.clock();
+    return this.store.transaction(async (tx) => {
+      const d = await tx.getDestination(id);
+      if (!d || d.kind !== 'GROUP') throw notFound();
+      const updated = await tx.updateDestination(
+        id,
+        { status: d.status === 'REMOVED' ? 'REMOVED' : 'DISABLED', workspaceId: null },
+        now,
+      );
+      if (!updated) throw notFound();
+      for (const g of await tx.listDestinationGrants({ destinationId: id }))
+        await tx.deleteDestinationGrant(id, g.userId);
+      await suppressQueuedForDestination(tx, id, 'destination-not-authorized', now);
+      await audit(tx, {
+        actorUserId: actor.user.id,
+        action: 'group.unlinked',
+        resourceType: 'destination',
+        resourceId: id,
+        workspaceId: d.workspaceId,
+        meta: { fromStatus: d.status, toStatus: updated.status },
+        at: now,
+      });
+      return toDestinationView(updated, actor.user.id);
     });
   }
 

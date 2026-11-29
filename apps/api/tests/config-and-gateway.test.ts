@@ -136,6 +136,9 @@ describe('development gateway', () => {
     writeFileSync(join(dist, 'index.html'), '<!doctype html><title>FLOW</title>');
     writeFileSync(join(dist, 'assets', 'app-abc.js'), 'console.log(1)');
     writeFileSync(join(dist, 'assets', 'app-abc.js.map'), '{}');
+    mkdirSync(join(dist, 'line'));
+    writeFileSync(join(dist, 'line', 'sally-avatar.png'), 'png');
+    writeFileSync(join(dist, 'line', 'other.png'), 'png');
     writeFileSync(join(dist, '.env'), 'SECRET=1');
     upstream = createServer((req, res) => {
       seen.push(
@@ -267,6 +270,20 @@ describe('development gateway', () => {
       '/owner/secret',
       '/appointments/x/edit',
     ])
+      assert.equal((await hit('GET', p)).status, 404, p);
+  });
+
+  it('EP03: notification admin pages and exactly the Sally avatar are served; nothing else under /line', async () => {
+    for (const p of [
+      '/admin/notifications/deliveries',
+      '/admin/notifications/plan',
+      '/admin/notifications/templates',
+    ])
+      assert.equal((await hit('GET', p)).status, 200, p);
+    const avatar = await hit('GET', '/line/sally-avatar.png');
+    assert.equal(avatar.status, 200);
+    assert.equal(avatar.headers['content-type'], 'image/png');
+    for (const p of ['/line/other.png', '/line/', '/admin/notifications/secret'])
       assert.equal((await hit('GET', p)).status, 404, p);
   });
 });

@@ -8,9 +8,12 @@
  *  - Restricted rows: no title, category, bill amount, notes, location, recipient identity or
  *    recurrence pattern; the reminder time is truncated to the hour; no appointment id.
  *  - Masked LINE identifiers only ("U1a2b…9f0e"); never the raw id.
- *  - Unavailable or EP03-only metrics are labelled, never reported as zero.
+ *  - Unavailable, stale or unconfigured metrics are labelled, never reported as zero.
+ *  - Delivery job counts and billable recipient-message counts are never combined.
  */
 import type {
+  DeliveryBriefDto,
+  DeliveryStatus,
   ActivityDto,
   ActivityItemDto,
   AdminOverviewDto,
@@ -21,7 +24,17 @@ import type {
   QuotaDto,
   ReminderRuleStatus,
 } from '@flow/shared';
-import { addDaysToLocalDate, toLocalDateString, zonedLocalToUtc } from '@flow/shared';
+import {
+  addDaysToLocalDate,
+  decideQuota,
+  quotaMonthKey,
+  quotaWarningLevel,
+  toLocalDateString,
+  zonedLocalToUtc,
+} from '@flow/shared';
+import { readControl } from '../notifications/engine.js';
+import { dedupeKey } from '../notifications/engine.js';
+import { NotificationAdminService, safeReason } from './notifications.js';
 import type { Clock } from '../core/context.js';
 import { badRequest } from '../core/context.js';
 import { LineApiError, type LineMessagingReader } from '../line/messaging.js';
@@ -46,12 +59,11 @@ export class OperationsService {
   private lastQuota: {
     at: Date;
     month: string;
-    value: Omit<
-      QuotaDto,
-      'status' | 'checkedAt' | 'errorKind' | 'lastSuccessAt' | 'month' | 'reservations' | 'flowLog'
-    >;
+    value: Pick<QuotaDto, 'type' | 'limit' | 'used' | 'remaining' | 'percent' | 'warningLevel'>;
   } | null = null;
   private readonly startedAt: Date;
+  private lastInsight: { at: Date; value: FriendsDto['aggregate'] } | null = null;
+  readonly notificationAdmin: NotificationAdminService;
 
   constructor(
     private readonly store: Store,
@@ -62,6 +74,7 @@ export class OperationsService {
     private readonly version: string,
   ) {
     this.startedAt = clock();
+    this.notificationAdmin = new NotificationAdminService(store, clock);
   }
 
   // ───────────────────────── dashboard
@@ -112,11 +125,64 @@ export class OperationsService {
       m.remindersCalculated = measured(counts.SCHEDULED ?? 0, '/admin/activity?status=SCHEDULED', {
         noteTh: 'เวลาแจ้งเตือนที่คำนวณไว้ใน 7 วัน — ยังไม่มีการส่งจริง',
       });
-      m.notificationFailures = {
-        status: 'not-enabled',
-        value: null,
-        to: '/admin/notifications',
-        noteTh: 'ระบบส่งแจ้งเตือนเปิดใน EP03 — ยังไม่มีข้อมูลการส่ง',
+      const since30 = new Date(now.getTime() - 30 * 86_400_000);
+      const dq = await this.store.countDeliveries({ fireFrom: since30 });
+      const dcount = (...st: DeliveryStatus[]) => st.reduce((n, x) => n + (dq[x] ?? 0), 0);
+      const flow = {
+        source: 'flow' as const,
+        noteTh: 'งานส่ง (job) 30 วันล่าสุด — ไม่ใช่จำนวนข้อความที่ถูกนับโควตา',
+      };
+      m.deliveriesPending = measured(
+        dcount('PENDING', 'CLAIMED', 'SENDING'),
+        '/admin/notifications/deliveries?status=PENDING',
+        flow,
+      );
+      m.deliveriesRetry = measured(
+        dcount('RETRY_PENDING'),
+        '/admin/notifications/deliveries?status=RETRY_PENDING',
+        flow,
+      );
+      m.deliveriesAccepted = measured(
+        dcount('ACCEPTED'),
+        '/admin/notifications/deliveries?status=ACCEPTED',
+        {
+          ...flow,
+          noteTh: 'LINE รับคำขอส่งแล้ว (ไม่ได้แปลว่าผู้รับอ่านแล้ว) — 30 วันล่าสุด',
+        },
+      );
+      m.notificationFailures = measured(
+        dcount('FAILED', 'DELIVERY_UNCERTAIN'),
+        '/admin/notifications/deliveries?status=FAILED',
+        { ...flow, noteTh: 'ส่งไม่สำเร็จหรือไม่ทราบผล — 30 วันล่าสุด' },
+      );
+      m.deliveriesSuppressed = measured(
+        dcount('SUPPRESSED', 'CANCELLED', 'QUOTA_BLOCKED'),
+        '/admin/notifications/deliveries?status=SUPPRESSED',
+        flow,
+      );
+      m.deliveriesExpired = measured(
+        dcount('EXPIRED'),
+        '/admin/notifications/deliveries?status=EXPIRED',
+        flow,
+      );
+      const worker = await this.notificationAdmin.worker();
+      m.worker = {
+        status:
+          worker.status === 'running'
+            ? 'measured'
+            : worker.status === 'stale'
+              ? 'stale'
+              : 'unavailable',
+        value: worker.status === 'running' ? worker.instances : null,
+        to: '/admin/health',
+        source: 'worker',
+        asOf: worker.lastBeatAt,
+        noteTh:
+          worker.status === 'running'
+            ? `worker ทำงาน · โหมด ${worker.mode}`
+            : worker.status === 'stale'
+              ? 'สัญญาณล่าสุดจาก worker เก่าเกิน 90 วินาที'
+              : 'worker ไม่ได้ทำงาน — ไม่มีการส่งแจ้งเตือน',
       };
       const q = await this.quota(actor);
       m.quota =
@@ -137,11 +203,19 @@ export class OperationsService {
                   ? 'ยังไม่ได้ตั้งค่าการอ่านโควตาจาก LINE'
                   : 'อ่านโควตาจาก LINE ไม่ได้ในขณะนี้',
             };
-      m.friends = {
-        status: 'not-enabled',
-        value: null,
+      const fc = await this.store.countLineFriends();
+      m.friends = measured(fc.FOLLOWING ?? 0, '/admin/friends', {
+        source: 'flow',
+        noteTh: 'เพื่อนที่ FLOW ระบุตัวได้จากเหตุการณ์ follow ที่ลงลายเซ็น — ไม่ใช่ผู้ติดตามทั้งหมด',
+      });
+      const agg = await this.followerInsight(now);
+      m.followers = {
+        status: agg.status,
+        value: agg.followers,
         to: '/admin/friends',
-        noteTh: 'สถิติเพื่อนจาก LINE OA จะเชื่อมใน EP03',
+        source: 'line',
+        asOf: agg.date,
+        noteTh: agg.noteTh,
       };
       const h = await this.health(actor);
       m.health = {
@@ -199,7 +273,15 @@ export class OperationsService {
         : []
       ).map((d) => [d.id, d]),
     );
-    const items: ActivityItemDto[] = rows.slice(0, q.limit).map(({ rule, bundle }) => {
+    const pageRows = rows.slice(0, q.limit);
+    const deliveries = await this.store.listDeliveries({
+      appointmentIds: [...new Set(pageRows.map((r) => r.bundle.appointment.id))],
+      fireFrom,
+      fireTo,
+      limit: 2000,
+    });
+    const byKey = new Map(deliveries.map((d) => [Buffer.from(d.dedupeKey).toString('hex'), d]));
+    const items: ActivityItemDto[] = pageRows.map(({ rule, bundle }) => {
       const a = bundle.appointment;
       const ws = workspaces.get(a.workspaceId);
       const personal = ws?.kind === 'PERSONAL';
@@ -226,7 +308,18 @@ export class OperationsService {
         itemKind: content ? a.kind : null,
         title: content ? a.title : null,
         redacted: !content,
-        delivery: 'not-enabled',
+        delivery: bundle.destinations.map((d): DeliveryBriefDto => {
+          const row = byKey.get(
+            Buffer.from(dedupeKey(a.id, d.destinationId, fire)).toString('hex'),
+          );
+          return row
+            ? {
+                status: row.status,
+                attempts: row.attempts,
+                reason: safeReason(row.reasonCode, content),
+              }
+            : { status: 'NOT_QUEUED', attempts: 0, reason: null };
+        }),
       };
     });
     const totals = await this.store.countReminderRules({ fireFrom, fireTo });
@@ -243,18 +336,106 @@ export class OperationsService {
 
   // ───────────────────────── LINE quota (read-only; never sends)
 
+  /** FLOW's own ledger for the current Bangkok month (reservations + delivery log). */
+  private async ledger(
+    now: Date,
+    provider: {
+      limit: number | null;
+      used: number | null;
+      type: 'limited' | 'unlimited' | null;
+      at: Date | null;
+    },
+  ) {
+    const month = quotaMonthKey(now);
+    const m = await this.store.getQuotaMonth(month);
+    const monthStart = zonedLocalToUtc(`${month}-01`, '00:00', TZ);
+    const acc = await this.store.sumDeliveryCost({ statuses: ['ACCEPTED'], since: monthStart });
+    const unc = await this.store.sumDeliveryCost({
+      statuses: ['DELIVERY_UNCERTAIN'],
+      since: monthStart,
+    });
+    const blocked = await this.store.sumDeliveryCost({
+      statuses: ['QUOTA_BLOCKED'],
+      since: monthStart,
+    });
+    const safetyReserve = 0;
+    const effective = m
+      ? {
+          ...m,
+          // Prefer the newer of the worker's stored read and this live read.
+          ...(provider.at && (!m.providerReadAt || provider.at > m.providerReadAt)
+            ? {
+                providerLimit: provider.limit,
+                providerUsed: provider.used,
+                providerType:
+                  provider.type === 'unlimited'
+                    ? ('none' as const)
+                    : provider.type
+                      ? ('limited' as const)
+                      : null,
+                providerReadAt: provider.at,
+              }
+            : {}),
+        }
+      : null;
+    const decision = decideQuota(effective, 1, now, { safetyReserve });
+    return {
+      reservations: {
+        status: 'measured' as const,
+        reserved: m?.reserved ?? 0,
+        committedSinceRead: m?.committedSinceRead ?? 0,
+        available: decision.available,
+        dispatch: decision.ok ? ('allowed' as const) : decision.reason,
+        safetyReserve,
+      },
+      flowLog: {
+        status: 'measured' as const,
+        month,
+        acceptedJobs: acc.jobs,
+        acceptedCost: acc.cost,
+        uncertainJobs: unc.jobs,
+        uncertainCost: unc.cost,
+        quotaBlockedJobs: blocked.jobs,
+      },
+    };
+  }
+
   async quota(_actor: Actor): Promise<QuotaDto> {
     const now = this.clock();
-    const base = {
-      checkedAt: now.toISOString(),
-      reservations: { status: 'not-enabled' as const },
-      flowLog: { status: 'not-enabled' as const },
-    };
     const empty = { type: null, limit: null, used: null, remaining: null, percent: null };
+    const unavailableLedger = {
+      reservations: {
+        status: 'unavailable' as const,
+        reserved: null,
+        committedSinceRead: null,
+        available: null,
+        dispatch: 'quota-unavailable' as const,
+        safetyReserve: 0,
+      },
+      flowLog: {
+        status: 'unavailable' as const,
+        month: null,
+        acceptedJobs: 0,
+        acceptedCost: 0,
+        uncertainJobs: 0,
+        uncertainCost: 0,
+        quotaBlockedJobs: 0,
+      },
+    };
+    const safeLedger = async (provider: Parameters<OperationsService['ledger']>[1]) => {
+      try {
+        return await this.ledger(now, provider);
+      } catch {
+        return unavailableLedger;
+      }
+    };
+    const base = { checkedAt: now.toISOString() };
     if (!this.messaging)
       return {
         ...base,
         ...empty,
+        ...(await safeLedger({ limit: null, used: null, type: null, at: null })),
+        warningLevel: null,
         status: 'not-configured',
         month: null,
         lastSuccessAt: null,
@@ -274,11 +455,13 @@ export class OperationsService {
         used,
         remaining: limit === null ? null : Math.max(0, limit - used),
         percent: limit ? Math.min(100, Math.round((used / limit) * 1000) / 10) : null,
+        warningLevel: quotaWarningLevel(used, limit),
       };
       this.lastQuota = { at: now, month, value };
       return {
         ...base,
         ...value,
+        ...(await safeLedger({ limit, used, type: value.type, at: now })),
         status: 'available',
         month,
         lastSuccessAt: now.toISOString(),
@@ -290,6 +473,7 @@ export class OperationsService {
         return {
           ...base,
           ...this.lastQuota.value,
+          ...(await safeLedger({ limit: null, used: null, type: null, at: null })),
           status: 'stale',
           month: this.lastQuota.month,
           lastSuccessAt: this.lastQuota.at.toISOString(),
@@ -298,6 +482,8 @@ export class OperationsService {
       return {
         ...base,
         ...empty,
+        ...(await safeLedger({ limit: null, used: null, type: null, at: null })),
+        warningLevel: null,
         status: 'unavailable',
         month: null,
         lastSuccessAt: null,
@@ -306,12 +492,67 @@ export class OperationsService {
     }
   }
 
-  // ───────────────────────── LINE friends (FLOW-observed accounts; friendship unknown)
+  // ───────────────────────── LINE friends
+
+  /** Aggregate follower insight for yesterday (UTC+9). Cached 1 h (LINE allows 60 reads/hour). */
+  private async followerInsight(now: Date): Promise<FriendsDto['aggregate']> {
+    if (this.lastInsight && now.getTime() - this.lastInsight.at.getTime() < 3_600_000)
+      return this.lastInsight.value;
+    const jst = new Date(now.getTime() + 9 * 3_600_000 - 86_400_000);
+    const ymd = jst.toISOString().slice(0, 10);
+    const note =
+      'สถิติรวมจาก LINE (insight) ของวันที่รายงาน — “followers” นับการเพิ่มเพื่อนสะสม ไม่ลดเมื่อถูกบล็อก ข้อมูลช้าประมาณ 1 วัน';
+    if (!this.messaging?.getFollowerInsight)
+      return {
+        status: 'not-configured',
+        followers: null,
+        targetedReaches: null,
+        blocks: null,
+        date: null,
+        noteTh: 'ยังไม่ได้ตั้งค่า Messaging API สำหรับอ่านสถิติ',
+      };
+    let value: FriendsDto['aggregate'];
+    try {
+      const r = await this.messaging.getFollowerInsight(ymd.replace(/-/g, ''));
+      value =
+        r.status === 'ready'
+          ? {
+              status: 'measured',
+              followers: r.followers ?? null,
+              targetedReaches: r.targetedReaches ?? null,
+              blocks: r.blocks ?? null,
+              date: ymd,
+              noteTh: note,
+            }
+          : {
+              status: 'unavailable',
+              followers: null,
+              targetedReaches: null,
+              blocks: null,
+              date: ymd,
+              noteTh: 'LINE ยังคำนวณสถิติของวันที่รายงานไม่เสร็จ (unready)',
+            };
+    } catch (e) {
+      return this.lastInsight
+        ? { ...this.lastInsight.value, status: 'stale' }
+        : {
+            status: 'unavailable',
+            followers: null,
+            targetedReaches: null,
+            blocks: null,
+            date: null,
+            noteTh: `อ่านสถิติผู้ติดตามจาก LINE ไม่ได้ (${e instanceof LineApiError ? e.kind : 'unexpected'})`,
+          };
+    }
+    this.lastInsight = { at: now, value };
+    return value;
+  }
 
   async friends(
     _actor: Actor,
     q: { text?: string; status?: UserRow['status']; limit: number; offset: number },
   ): Promise<FriendsDto> {
+    const now = this.clock();
     const users = await this.store.listUsers({
       ...(q.status ? { statuses: [q.status] } : {}),
       ...(q.text ? { text: q.text } : {}),
@@ -319,19 +560,40 @@ export class OperationsService {
       offset: q.offset,
     });
     const page = users.slice(0, q.limit);
-    const ids = new Map(
-      (await this.store.listIdentities(page.map((u) => u.id))).map((i) => [i.userId, i]),
+    const identities = await this.store.listIdentities(page.map((u) => u.id));
+    const ids = new Map(identities.map((i) => [i.userId, i]));
+    const friendRows = identities.length
+      ? await this.store.listLineFriends({
+          lineUserIds: identities.map((i) => i.lineUserId),
+          limit: identities.length,
+        })
+      : [];
+    const byLine = new Map(friendRows.map((f) => [f.lineUserId, f]));
+    const counts = await this.store.countLineFriends();
+    const all = await this.store.listLineFriends({ limit: 500 });
+    const linked = new Set(
+      (
+        await this.store.listIdentities(
+          (await this.store.listUsers({ limit: 1000 })).map((u) => u.id),
+        )
+      ).map((i) => i.lineUserId),
     );
+    const unlinkedRows = all.filter((f) => !linked.has(f.lineUserId));
+    const state = (s: string | undefined) =>
+      s === 'FOLLOWING'
+        ? ('friend' as const)
+        : s === 'BLOCKED'
+          ? ('blocked' as const)
+          : ('unknown' as const);
     return {
-      aggregate: {
-        status: 'not-enabled',
-        followers: null,
-        noteTh: 'สถิติผู้ติดตาม LINE OA (insight/followers) จะเชื่อมใน EP03 พร้อมวันที่รายงานและนิยามของ LINE',
-      },
+      aggregate: await this.followerInsight(now),
       registry: {
-        status: 'not-enabled',
+        status: this.flags.webhook ? 'measured' : 'not-configured',
         coverageTh:
-          'FLOW ยังไม่รับเหตุการณ์ follow/unfollow — สถานะเพื่อนจึงเป็น “ไม่ทราบ” และรายการนี้คือบัญชีที่เคยเข้าสู่ระบบ FLOW ด้วย LINE เท่านั้น ไม่ใช่รายชื่อเพื่อนทั้งหมดของ Sally',
+          'รายการเพื่อนที่ระบุตัวได้มาจากเหตุการณ์ follow/unfollow ที่ลงลายเซ็นซึ่ง FLOW ได้รับ “ตั้งแต่เปิด webhook” เท่านั้น — เพื่อนที่เพิ่ม Sally ก่อนหน้านั้นจะเป็น “ไม่ทราบ” จนกว่าจะมีเหตุการณ์ใหม่ บัญชี LINE OA นี้ไม่ใช่บัญชีรับรอง (verified/premium) จึงดึงรายชื่อผู้ติดตามย้อนหลังทั้งหมดไม่ได้ และการเป็นเพื่อนไม่ได้ให้สิทธิ์ใช้ FLOW',
+        following: counts.FOLLOWING ?? 0,
+        blocked: counts.BLOCKED ?? 0,
+        followerIdListing: 'not-available',
       },
       accounts: {
         registered: await this.store.countUsers({}),
@@ -341,6 +603,7 @@ export class OperationsService {
       items: page.flatMap((u) => {
         const i = ids.get(u.id);
         if (!i) return [];
+        const f = byLine.get(i.lineUserId);
         return [
           {
             userId: u.id,
@@ -348,11 +611,23 @@ export class OperationsService {
             maskedLineId: maskLineId(i.lineUserId),
             firstObservedAt: i.createdAt.toISOString(),
             lastVerifiedAt: i.lastVerifiedAt.toISOString(),
-            friendship: 'unknown' as const,
+            friendship: state(f?.status),
+            lastFollowAt: f?.lastFollowAt?.toISOString() ?? null,
+            lastUnfollowAt: f?.lastUnfollowAt?.toISOString() ?? null,
             flowStatus: u.status,
           },
         ];
       }),
+      unlinked: unlinkedRows.slice(0, 50).map((f) => ({
+        maskedLineId: maskLineId(f.lineUserId),
+        lineDisplayName: f.displayName,
+        friendship: state(f.status),
+        firstFollowAt: f.firstFollowAt?.toISOString() ?? null,
+        lastFollowAt: f.lastFollowAt?.toISOString() ?? null,
+        lastUnfollowAt: f.lastUnfollowAt?.toISOString() ?? null,
+        profileObservedAt: f.profileObservedAt?.toISOString() ?? null,
+      })),
+      unlinkedCount: unlinkedRows.length,
       hasMore: users.length > q.limit,
       limit: q.limit,
       offset: q.offset,
@@ -371,6 +646,21 @@ export class OperationsService {
     } catch {
       database = { status: 'unavailable', latencyMs: null };
     }
+    const worker = await this.notificationAdmin.worker().catch(() => null);
+    const control = await readControl(this.store, now).catch(() => null);
+    const queue = await this.store
+      .countDeliveries({ statuses: ['PENDING', 'RETRY_PENDING', 'CLAIMED', 'SENDING'] })
+      .catch(() => ({}) as Partial<Record<DeliveryStatus, number>>);
+    const due = await this.store
+      .countDeliveries({ statuses: ['PENDING', 'RETRY_PENDING'], dueBefore: now })
+      .catch(() => ({}) as Partial<Record<DeliveryStatus, number>>);
+    const oldest = await this.store.oldestDue(now).catch(() => null);
+    const webhook = await this.store
+      .webhookStats(new Date(now.getTime() - 86_400_000))
+      .catch(() => ({ lastEventAt: null, count: 0 }));
+    const month = await this.store.getQuotaMonth(quotaMonthKey(now)).catch(() => null);
+    const sum = (o: Partial<Record<DeliveryStatus, number>>) =>
+      Object.values(o).reduce((a, b) => a + (b ?? 0), 0);
     return {
       checkedAt: now.toISOString(),
       api: {
@@ -383,18 +673,54 @@ export class OperationsService {
         login: this.flags.login ? 'configured' : 'not-configured',
         messagingRead: this.flags.messagingRead ? 'configured' : 'not-configured',
         webhook: this.flags.webhook ? 'configured' : 'not-configured',
-        outbound: 'disabled',
+        outbound:
+          worker && worker.status !== 'not-running' && worker.mode ? worker.mode : 'unknown',
       },
-      worker: 'not-enabled',
-      notificationEngine: 'not-enabled',
+      worker: worker ?? (await import('./notifications.js')).workerState([], now),
+      notificationEngine: {
+        control: control?.state ?? 'RUNNING',
+        queueDepth: sum(queue),
+        dueNow: sum(due),
+        oldestDueAgeSeconds: oldest
+          ? Math.max(0, Math.round((now.getTime() - oldest.getTime()) / 1000))
+          : null,
+        retryPending: queue.RETRY_PENDING ?? 0,
+        lastAcceptedAt:
+          (await this.store.lastAcceptedAt().catch(() => null))?.toISOString() ?? null,
+      },
+      webhook: {
+        lastEventAt: webhook.lastEventAt?.toISOString() ?? null,
+        events24h: webhook.count,
+      },
+      quotaFreshness: {
+        lastReadAt: month?.providerReadAt?.toISOString() ?? null,
+        ageSeconds: month?.providerReadAt
+          ? Math.round((now.getTime() - month.providerReadAt.getTime()) / 1000)
+          : null,
+      },
     };
   }
 
   async notifications(_actor: Actor): Promise<NotificationOverviewDto> {
     const now = this.clock();
+    const worker = await this.notificationAdmin.worker();
+    const due = await this.store.countDeliveries({
+      statuses: ['PENDING', 'RETRY_PENDING'],
+      dueBefore: now,
+    });
+    const oldest = await this.store.oldestDue(now);
+    const running = worker.status !== 'not-running';
     return {
-      engine: 'not-enabled',
-      controls: { pause: 'not-enabled', resume: 'not-enabled', emergencyStop: 'not-enabled' },
+      engine: worker.status,
+      outboundMode: running && worker.mode ? worker.mode : 'unknown',
+      control: await this.notificationAdmin.control(),
+      controls: { pause: true, resume: true, emergencyStop: true },
+      worker,
+      queue: await this.store.countDeliveries({}),
+      dueNow: (due.PENDING ?? 0) + (due.RETRY_PENDING ?? 0),
+      oldestDueAgeSeconds: oldest
+        ? Math.max(0, Math.round((now.getTime() - oldest.getTime()) / 1000))
+        : null,
       calculated: await this.store.countReminderRules({ fireFrom: now }),
       next7Days:
         (

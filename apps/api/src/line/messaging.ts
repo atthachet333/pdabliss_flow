@@ -1,9 +1,10 @@
 /**
- * Isolated LINE Messaging API adapter — READ-ONLY in EP01.
+ * Isolated LINE Messaging API adapter — READ-ONLY.
  *
- * Supported: bot info, monthly quota, monthly consumption. There is deliberately NO
- * send/push/reply/multicast method: outbound delivery is out of scope until EP04 and
- * requires separate owner authorisation.
+ * Supported: bot info, monthly quota, monthly consumption, group member count and summary,
+ * user profile and follower insight. There is deliberately NO send/push/reply/multicast
+ * method here: outbound delivery lives in line/outbound.ts and is used only by the EP03
+ * worker under an explicit outbound mode.
  *
  * Errors never include the access token or response bodies.
  */
@@ -49,7 +50,20 @@ const quotaSchema = z.object({
 });
 const consumptionSchema = z.object({ totalUsage: z.number().int().nonnegative() });
 
+const groupCountSchema = z.object({ count: z.number().int().nonnegative() });
+const groupSummarySchema = z
+  .object({ groupId: z.string(), groupName: z.string().max(200) })
+  .passthrough();
+const profileSchema = z.object({ userId: z.string(), displayName: z.string() }).passthrough();
+const followersSchema = z.object({
+  status: z.enum(['ready', 'unready', 'out_of_service']),
+  followers: z.number().int().nonnegative().nullable().optional(),
+  targetedReaches: z.number().int().nonnegative().nullable().optional(),
+  blocks: z.number().int().nonnegative().nullable().optional(),
+});
+
 export type BotInfo = z.infer<typeof botInfoSchema>;
+export type FollowerInsight = z.infer<typeof followersSchema>;
 export type Quota = z.infer<typeof quotaSchema>;
 export type Consumption = z.infer<typeof consumptionSchema>;
 
@@ -57,6 +71,13 @@ export interface LineMessagingReader {
   getBotInfo(): Promise<BotInfo>;
   getQuota(): Promise<Quota>;
   getConsumption(): Promise<Consumption>;
+  /** Number of users in a group chat (excludes the LINE Official Account). */
+  getGroupMemberCount?(groupId: string): Promise<number>;
+  getGroupName?(groupId: string): Promise<string>;
+  /** Friend profile display name (404 → LineApiError 'unexpected-status' 404). */
+  getProfileName?(userId: string): Promise<string>;
+  /** Aggregate follower insight for a date "yyyyMMdd" (UTC+9). */
+  getFollowerInsight?(date: string): Promise<FollowerInsight>;
 }
 
 export interface MessagingClientOptions {
@@ -133,9 +154,25 @@ export function createLineMessagingReader(opts: MessagingClientOptions): LineMes
     }
   }
 
+  const groupPath = (groupId: string) => {
+    if (!/^C[0-9a-f]{32}$/.test(groupId)) throw new LineApiError('invalid-response', null, 0);
+    return `/v2/bot/group/${groupId}`;
+  };
   return {
     getBotInfo: () => getJson('/v2/bot/info', botInfoSchema),
     getQuota: () => getJson('/v2/bot/message/quota', quotaSchema),
     getConsumption: () => getJson('/v2/bot/message/quota/consumption', consumptionSchema),
+    getGroupMemberCount: async (groupId) =>
+      (await getJson(`${groupPath(groupId)}/members/count`, groupCountSchema)).count,
+    getGroupName: async (groupId) =>
+      (await getJson(`${groupPath(groupId)}/summary`, groupSummarySchema)).groupName,
+    getProfileName: async (userId) => {
+      if (!/^U[0-9a-f]{32}$/.test(userId)) throw new LineApiError('invalid-response', null, 0);
+      return (await getJson(`/v2/bot/profile/${userId}`, profileSchema)).displayName;
+    },
+    getFollowerInsight: (date) => {
+      if (!/^d{8}$/.test(date)) throw new LineApiError('invalid-response', null, 0);
+      return getJson(`/v2/bot/insight/followers?date=${date}`, followersSchema);
+    },
   };
 }

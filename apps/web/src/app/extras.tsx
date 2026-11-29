@@ -17,11 +17,12 @@ import { Check, Receipt, Repeat } from '../components/icons';
 import { TZ } from './core';
 
 /**
- * RD06: wording for calculated reminders. EP02 never sends LINE messages, so nothing here
- * claims a message is scheduled for delivery or was delivered.
+ * RD06: wording for calculated reminders. A rule status says when Sally should remind; the
+ * actual LINE delivery state (EP03) is shown separately per destination and never claims a
+ * message was read.
  */
 export const REMINDER_STATUS_TEXT: Record<ReminderRuleStatus, string> = {
-  SCHEDULED: 'คำนวณเวลาแล้ว · ยังไม่ส่งจริง',
+  SCHEDULED: 'ตั้งเวลาแจ้งเตือนแล้ว',
   PAST: 'เวลาผ่านไปแล้ว · จะไม่ส่ง',
   DISABLED: 'ปิดอยู่',
   DUPLICATE: 'ซ้ำกับรายการอื่น · นับครั้งเดียว',

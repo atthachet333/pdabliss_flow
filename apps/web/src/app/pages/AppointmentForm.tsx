@@ -32,6 +32,7 @@ import {
   type SeriesScope,
 } from '@flow/shared';
 import { FlexBubble } from '../../components/FlexBubble';
+import { SallyFlexView } from '../../components/SallyFlexView';
 import { Bell, Eye, Lock, Plus, TriangleAlert, Users, X } from '../../components/icons';
 import { Button, CategoryBadge, Notice, Switch } from '../../components/ui';
 import {
@@ -927,7 +928,8 @@ function Form({
         <div className="preview" role="region" aria-label="ตัวอย่างข้อความแจ้งเตือน">
           <div className="preview__head">
             <span>
-              <Eye aria-hidden className="inline-icon" /> ตัวอย่างเท่านั้น — ไม่มีการส่งข้อความจริง
+              <Eye aria-hidden className="inline-icon" /> ตัวอย่างข้อความ Sally —
+              การกดดูตัวอย่างไม่ส่งข้อความ
             </span>
             <button
               type="button"
@@ -943,12 +945,17 @@ function Form({
           {preview.data ? (
             <>
               <p className="f-hint f-num">
-                เวลาแจ้งเตือนที่คำนวณไว้: {preview.data.fireAtLocal} · ตัวอย่างเท่านั้น ไม่มีการส่ง
+                เวลาแจ้งเตือน: {preview.data.fireAtLocal} · ข้อความนี้เป็นรูปแบบเดียวกับที่ Sally ส่งจริง
               </p>
-              <FlexBubble model={preview.data.model} />
-              {preview.data.issues.length ? (
+              {preview.data.sally ? (
+                <SallyFlexView message={preview.data.sally} />
+              ) : (
+                <FlexBubble model={preview.data.model} />
+              )}
+              {(preview.data.sallyIssues ?? preview.data.issues).length ? (
                 <Notice tone="caution">
-                  ตรวจพบปัญหาของรูปแบบข้อความ {preview.data.issues.length} รายการ
+                  ตรวจพบปัญหาของรูปแบบข้อความ{' '}
+                  {(preview.data.sallyIssues ?? preview.data.issues).length} รายการ
                 </Notice>
               ) : null}
             </>

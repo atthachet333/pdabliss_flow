@@ -1,6 +1,12 @@
 import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { formatMoneyThai, formatThaiLocalDate, type SeriesScope } from '@flow/shared';
+import {
+  DELIVERY_REASON_LABEL_TH,
+  DELIVERY_STATUS_LABEL_TH,
+  formatMoneyThai,
+  formatThaiLocalDate,
+  type SeriesScope,
+} from '@flow/shared';
 import {
   Ban,
   Bell,
@@ -193,6 +199,23 @@ export function AppointmentDetailPage() {
                         {r.fireAt ? fireText(r.fireAt) : ''}
                         <span className="tag tag--muted">{REMINDER_STATUS_TEXT[r.status]}</span>
                       </span>
+                      {r.deliveries?.length
+                        ? r.deliveries.map((d) => {
+                            const dest = a.destinations.find((x) => x.id === d.destinationId);
+                            return (
+                              <span key={d.destinationId} className="rem-deliv">
+                                {dest ? `${dest.label}: ` : ''}
+                                {d.status === 'SUPPRESSED' && d.reason === 'bill-paid'
+                                  ? 'ชำระแล้ว — ไม่ส่งแจ้งเตือน'
+                                  : DELIVERY_STATUS_LABEL_TH[d.status]}
+                                {d.reason && d.reason !== 'bill-paid' && d.status !== 'ACCEPTED'
+                                  ? ` · ${DELIVERY_REASON_LABEL_TH[d.reason as keyof typeof DELIVERY_REASON_LABEL_TH] ?? d.reason}`
+                                  : ''}
+                                {d.at && d.status === 'ACCEPTED' ? ` · ${fireText(d.at)}` : ''}
+                              </span>
+                            );
+                          })
+                        : null}
                     </li>
                   ))}
                 </ul>
@@ -211,7 +234,9 @@ export function AppointmentDetailPage() {
                 </p>
               ) : null}
               <Notice tone="info">
-                เวอร์ชันนี้คำนวณเวลาแจ้งเตือนเท่านั้น — ยังไม่มีการส่งข้อความ LINE จริง ระบบส่งแจ้งเตือนจะเปิดในเฟสถัดไป
+                Sally ส่งแจ้งเตือนทาง LINE ตามเวลาที่ตั้งไว้เมื่อระบบส่งเปิดอยู่ (เข้าคิวล่วงหน้าประมาณ 1 วัน) · “LINE
+                รับข้อความแล้ว” ไม่ได้แปลว่าผู้รับอ่านแล้ว · แจ้งเตือนที่เลยเวลาเกิน 10 นาทีจะไม่ถูกส่งย้อนหลัง · ข้อความ
+                LINE ไม่มีบันทึกย่อของคุณ
               </Notice>
 
               <h3 className="section-title">

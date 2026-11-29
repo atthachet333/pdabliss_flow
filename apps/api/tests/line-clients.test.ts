@@ -227,8 +227,19 @@ describe('LINE Messaging API adapter (read-only)', () => {
     }
   });
 
-  it('exposes no message-sending capability', () => {
+  it('exposes no message-sending capability (EP03 read-only additions only)', () => {
     const { r } = reader(() => jsonResponse(200, {}));
-    assert.deepEqual(Object.keys(r).sort(), ['getBotInfo', 'getConsumption', 'getQuota']);
+    assert.deepEqual(Object.keys(r).sort(), [
+      'getBotInfo',
+      'getConsumption',
+      'getFollowerInsight',
+      'getGroupMemberCount',
+      'getGroupName',
+      'getProfileName',
+      'getQuota',
+    ]);
+    assert.ok(
+      !Object.keys(r).some((k) => /push|send|reply|multicast|broadcast|narrowcast/i.test(k)),
+    );
   });
 });

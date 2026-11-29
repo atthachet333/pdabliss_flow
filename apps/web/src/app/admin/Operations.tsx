@@ -1,16 +1,21 @@
 /**
  * Owner-only operational areas. Redaction happens on the server (domain/operations.ts);
- * these pages render exactly what the API returns and label EP03-only capabilities as not
- * enabled. There are no fake controls: pause / resume / emergency stop do not exist yet.
+ * these pages render exactly what the API returns. Notification control lives in
+ * Notifications.tsx (real, persisted, worker-enforced controls).
  */
 import { useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import { addDaysToLocalDate, type ReminderRuleStatus } from '@flow/shared';
+import {
+  addDaysToLocalDate,
+  DELIVERY_STATUS_LABEL_TH,
+  type ReminderRuleStatus,
+} from '@flow/shared';
 import { Lock, RefreshCw, Search } from '../../components/icons';
 import { Button, Notice } from '../../components/ui';
 import { KIND_TEXT, STATUS_TEXT, todayLocal, useApp, useLoad } from '../core';
 import { fireText, REMINDER_STATUS_TEXT } from '../extras';
-import { AdminPage, ErrorBox, NotEnabled } from './AdminCenter';
+import { AdminPage, ErrorBox } from './AdminCenter';
+import { reasonText } from './Notifications';
 import { HEALTH_REFRESH, preciseText, QUOTA_REFRESH, RefreshStatus } from './refresh-ui';
 import { useRefresh } from './refresh';
 
@@ -179,9 +184,31 @@ export function ActivityPage() {
                               .join(', ')
                           : 'ไม่ได้เลือกปลายทาง'}
                       </td>
-                      <td>{REMINDER_STATUS_TEXT[i.status]}</td>
                       <td>
-                        <span className="tag tag--muted">ยังไม่เปิดระบบส่ง</span>
+                        {i.redacted && i.status === 'SUPPRESSED'
+                          ? 'ไม่แจ้งเตือนตามเงื่อนไข'
+                          : REMINDER_STATUS_TEXT[i.status]}
+                      </td>
+                      <td>
+                        {i.delivery.length ? (
+                          i.delivery.map((d, k) => (
+                            <span key={k} className="adm-deliv">
+                              <span className={`tag adm-dst adm-dst--${d.status.toLowerCase()}`}>
+                                {d.status === 'NOT_QUEUED'
+                                  ? 'ยังไม่เข้าคิว'
+                                  : DELIVERY_STATUS_LABEL_TH[d.status]}
+                              </span>
+                              {d.reason ? (
+                                <span className="f-hint"> {reasonText(d.reason)}</span>
+                              ) : null}
+                              {d.attempts ? (
+                                <span className="f-hint f-num"> · ลอง {d.attempts}</span>
+                              ) : null}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="f-hint">—</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -206,8 +233,9 @@ export function ActivityPage() {
             </Button>
           </div>
           <Notice tone="info">
-            EP02 แสดงเวลาที่คำนวณไว้และสถานะสิทธิ์การแจ้งเตือนเท่านั้น — ความพยายามส่ง การตอบรับจาก LINE API
-            และความล้มเหลวในการส่งจะเชื่อมใน EP03 · การที่ LINE API รับข้อความไม่ได้แปลว่าผู้รับได้อ่านแล้ว
+            “การส่ง” คือสถานะงานส่งจริงต่อปลายทาง (เข้าคิวล่วงหน้าประมาณ 26 ชั่วโมง) · “LINE รับข้อความแล้ว”
+            ไม่ได้แปลว่าผู้รับได้อ่านแล้ว · รายละเอียดเพิ่มเติมดูที่{' '}
+            <Link to="/admin/notifications/deliveries">ประวัติการส่ง</Link>
           </Notice>
         </>
       )}
@@ -219,48 +247,6 @@ function withOffset(p: URLSearchParams, offset: number) {
   const n = new URLSearchParams(p);
   n.set('offset', String(offset));
   return n;
-}
-
-export function NotificationsPage() {
-  const { api } = useApp();
-  const load = useLoad(() => api.notificationOverview(), 'adm-notif');
-  return (
-    <AdminPage title="การแจ้งเตือน" intro="สถานะระบบส่งแจ้งเตือนและเวลาที่คำนวณไว้">
-      {load.state === 'error' && !load.data ? (
-        <ErrorBox error={load.error} onRetry={load.reload} />
-      ) : !load.data ? (
-        <p aria-busy="true">กำลังโหลด…</p>
-      ) : (
-        <>
-          <section className="adm-card">
-            <h2 className="adm-card__title">เวลาแจ้งเตือนที่คำนวณไว้ (ตั้งแต่ตอนนี้)</h2>
-            <ul className="adm-chips">
-              {STATUSES.map((s) => (
-                <li key={s}>
-                  <Link className="adm-chip" to={`/admin/activity?status=${s}`}>
-                    <span>{REMINDER_STATUS_TEXT[s]}</span>
-                    <span className="f-num">{load.data?.calculated[s] ?? 0}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-            <p className="adm-fine f-num">ใน 7 วันข้างหน้า: {load.data.next7Days} เวลา</p>
-          </section>
-          <NotEnabled title="ระบบส่งแจ้งเตือน (worker) ยังไม่ทำงาน">
-            <p>
-              EP02 ไม่ส่งข้อความ LINE ใด ๆ — คิวการส่ง การลองส่งซ้ำ ความล้มเหลว และปุ่มหยุดชั่วคราว / เริ่มใหม่ /
-              หยุดฉุกเฉิน จะเปิดพร้อม worker ใน EP03 ซึ่งต้องควบคุมการส่งจริงได้ก่อนจึงจะแสดงปุ่มเหล่านี้
-            </p>
-            <ul>
-              <li>หยุดชั่วคราว: ยังไม่เปิดใช้งาน</li>
-              <li>เริ่มใหม่: ยังไม่เปิดใช้งาน</li>
-              <li>หยุดฉุกเฉิน: ยังไม่เปิดใช้งาน (ไม่มีตัวส่งให้หยุด)</li>
-            </ul>
-          </NotEnabled>
-        </>
-      )}
-    </AdminPage>
-  );
 }
 
 export function QuotaPage() {
@@ -331,16 +317,61 @@ export function QuotaPage() {
                 <dd className="f-num">{q.lastSuccessAt ? preciseText(q.lastSuccessAt) : '—'}</dd>
               </dl>
               {q.limit !== null && q.used !== null && q.used >= q.limit ? (
-                <Notice tone="block">โควตาเดือนนี้เต็มแล้ว — ระบบส่ง (EP03) ต้องหยุดส่งจนถึงเดือนใหม่</Notice>
+                <Notice tone="block">
+                  โควตาเดือนนี้เต็มแล้ว — ระบบส่งหยุดส่งข้อความที่นับโควตาจนถึงเดือนใหม่
+                </Notice>
               ) : null}
             </section>
           )}
-          <NotEnabled title="การจองโควตาและบันทึกการส่งของ FLOW">
-            <p>
-              ตัวเลขด้านบนคือยอดของ LINE OA ทั้งบัญชี ซึ่งต่างจากบันทึกการส่งของ FLOW เอง — การจองโควตาก่อนส่ง
-              และบันทึกการส่งของ FLOW จะเปิดพร้อมระบบส่งใน EP03
+          {q.warningLevel ? (
+            <Notice tone={q.warningLevel >= 100 ? 'block' : 'caution'}>
+              ใช้โควตาแล้วถึงระดับเตือน {q.warningLevel}% — แจ้งเตือนนี้แสดงในระบบเจ้าของเท่านั้น ไม่มีการส่งข้อความ
+              LINE เพื่อเตือน
+            </Notice>
+          ) : null}
+          <section className="adm-card">
+            <h2 className="adm-card__title">
+              บันทึกและการจองโควตาของ FLOW (เดือน {q.flowLog.month ?? '—'})
+            </h2>
+            {q.reservations.status === 'unavailable' ? (
+              <Notice tone="caution">อ่านบันทึกโควตาของ FLOW ไม่ได้ในขณะนี้</Notice>
+            ) : (
+              <dl className="adm-dl">
+                <dt>การส่งครั้งใหม่ตอนนี้</dt>
+                <dd>
+                  {q.reservations.dispatch === 'allowed'
+                    ? 'ส่งได้'
+                    : q.reservations.dispatch === 'quota-exhausted'
+                      ? 'หยุด — โควตาไม่พอ'
+                      : q.reservations.dispatch === 'quota-stale'
+                        ? 'หยุด — ข้อมูลโควตาของ worker เก่าเกิน 15 นาที'
+                        : 'หยุด — worker ยังไม่ได้อ่านโควตาจาก LINE'}
+                </dd>
+                <dt>เหลือให้ FLOW ส่งได้ (แบบระมัดระวัง)</dt>
+                <dd className="f-num">
+                  {q.reservations.available ?? (q.type === 'unlimited' ? 'ไม่จำกัด' : '—')}
+                </dd>
+                <dt>กำลังจองไว้ (กำลังส่ง)</dt>
+                <dd className="f-num">{q.reservations.reserved ?? '—'}</dd>
+                <dt>FLOW ส่งหลังการอ่านล่าสุด (นับเผื่อ)</dt>
+                <dd className="f-num">{q.reservations.committedSinceRead ?? '—'}</dd>
+                <dt>LINE รับข้อความจาก FLOW เดือนนี้</dt>
+                <dd className="f-num">
+                  {q.flowLog.acceptedJobs} งาน · {q.flowLog.acceptedCost} ข้อความ
+                </dd>
+                <dt>ไม่ทราบผล (นับว่าใช้แล้ว)</dt>
+                <dd className="f-num">
+                  {q.flowLog.uncertainJobs} งาน · {q.flowLog.uncertainCost} ข้อความ
+                </dd>
+                <dt>ไม่ได้ส่งเพราะโควตา</dt>
+                <dd className="f-num">{q.flowLog.quotaBlockedJobs} งาน</dd>
+              </dl>
+            )}
+            <p className="adm-fine">
+              ยอดด้านบนสุดคือยอดของ LINE OA ทั้งบัญชี (รวมการใช้งานอื่นนอก FLOW และรายงานล่าช้าได้) ส่วนนี้คือบันทึกของ
+              FLOW เอง · กลุ่ม LINE นับตามจำนวนสมาชิกที่ได้รับ · ไม่มีการอัปเกรดแพ็กเกจหรือเปิดข้อความส่วนเกินอัตโนมัติ
             </p>
-          </NotEnabled>
+          </section>
         </>
       )}
     </AdminPage>
@@ -372,14 +403,24 @@ export function FriendsPage() {
         <>
           <div className="adm-grid-4">
             <section className="adm-card adm-stat">
-              <p className="adm-stat__label">ผู้ติดตาม LINE OA (สถิติรวม)</p>
-              <p className="adm-stat__value">ยังไม่เปิด</p>
-              <p className="f-hint">{d.aggregate.noteTh}</p>
+              <p className="adm-stat__label">ผู้ติดตาม LINE OA (สถิติรวมจาก LINE)</p>
+              <p className="adm-stat__value f-num">
+                {d.aggregate.followers ??
+                  (d.aggregate.status === 'not-configured' ? 'ไม่ได้ตั้งค่า' : 'ไม่พร้อม')}
+              </p>
+              <p className="f-hint">
+                {d.aggregate.date ? `ข้อมูลวันที่ ${d.aggregate.date}` : ''}
+                {d.aggregate.blocks !== null ? ` · บล็อก ${d.aggregate.blocks}` : ''}
+                {d.aggregate.status === 'stale' ? ' · ค่าเดิม (อ่านล่าสุดไม่สำเร็จ)' : ''} —{' '}
+                {d.aggregate.noteTh}
+              </p>
             </section>
             <section className="adm-card adm-stat">
-              <p className="adm-stat__label">เพื่อนที่ระบุตัวได้</p>
-              <p className="adm-stat__value">ยังไม่เปิด</p>
-              <p className="f-hint">ต้องรับเหตุการณ์ follow/unfollow ที่ลงลายเซ็น (EP03)</p>
+              <p className="adm-stat__label">เพื่อนที่ FLOW ระบุตัวได้</p>
+              <p className="adm-stat__value f-num">{d.registry.following}</p>
+              <p className="f-hint">
+                บล็อก Sally {d.registry.blocked} · จากเหตุการณ์ follow/unfollow ที่ลงลายเซ็น
+              </p>
             </section>
             <section className="adm-card adm-stat">
               <p className="adm-stat__label">บัญชีที่ลงทะเบียน FLOW</p>
@@ -477,6 +518,49 @@ export function FriendsPage() {
             </table>
           </div>
           {d.items.length === 0 ? <p className="adm-empty">ไม่พบบัญชีตามเงื่อนไข</p> : null}
+          <section className="adm-card">
+            <h2 className="adm-card__title">เพื่อน LINE ที่ยังไม่มีบัญชี FLOW ({d.unlinkedCount})</h2>
+            {d.unlinked.length ? (
+              <div className="adm-table-wrap">
+                <table className="adm-table">
+                  <caption className="sr-only">เพื่อน LINE ที่ระบุตัวได้แต่ยังไม่ลงทะเบียน FLOW</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">ชื่อในโปรไฟล์ LINE</th>
+                      <th scope="col">LINE (ปิดบัง)</th>
+                      <th scope="col">สถานะเพื่อน</th>
+                      <th scope="col">เพิ่มเพื่อนล่าสุด</th>
+                      <th scope="col">บล็อกล่าสุด</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {d.unlinked.map((f) => (
+                      <tr key={f.maskedLineId}>
+                        <td>{f.lineDisplayName ?? <span className="f-hint">ยังไม่ทราบชื่อ</span>}</td>
+                        <td className="f-num">{f.maskedLineId}</td>
+                        <td>
+                          {f.friendship === 'friend'
+                            ? 'เป็นเพื่อน'
+                            : f.friendship === 'blocked'
+                              ? 'บล็อก'
+                              : 'ไม่ทราบ'}
+                        </td>
+                        <td className="f-num">{f.lastFollowAt ? fireText(f.lastFollowAt) : '—'}</td>
+                        <td className="f-num">
+                          {f.lastUnfollowAt ? fireText(f.lastUnfollowAt) : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="adm-empty">ยังไม่มี</p>
+            )}
+            <p className="adm-fine">
+              ชื่อในโปรไฟล์ LINE ไม่ใช่การยืนยันตัวตน และการเป็นเพื่อนไม่ได้ให้สิทธิ์ใช้ FLOW
+            </p>
+          </section>
           <div className="adm-pager">
             <Button
               size="sm"
@@ -566,11 +650,68 @@ export function HealthPage() {
                 h.line.webhook === 'configured',
                 h.line.webhook === 'configured' ? 'ตั้งค่าแล้ว' : 'ยังไม่ตั้งค่า',
               )}
-              {row('การส่งข้อความออก', null, 'ปิดอยู่ (EP02 ไม่ส่งข้อความ)')}
-              {row('Worker ระบบส่งแจ้งเตือน', null, 'ยังไม่เปิดใช้งาน (EP03) — ไม่ได้ทำงาน')}
+              {row(
+                'Worker ระบบส่งแจ้งเตือน',
+                h.worker.status === 'running' ? true : h.worker.status === 'stale' ? false : null,
+                h.worker.status === 'running'
+                  ? `ทำงาน ${h.worker.instances} ตัว · เวอร์ชัน ${h.worker.version} · เปิดมาแล้ว ${Math.round((h.worker.uptimeSeconds ?? 0) / 60)} นาที · สัญญาณล่าสุด ${h.worker.lastBeatAt ? preciseText(h.worker.lastBeatAt) : '—'}`
+                  : h.worker.status === 'stale'
+                    ? `ไม่ส่งสัญญาณตั้งแต่ ${h.worker.lastBeatAt ? preciseText(h.worker.lastBeatAt) : '—'}`
+                    : 'ไม่ได้ทำงาน (ตั้งค่าแล้วหรือไม่ก็ตาม ไม่มีสัญญาณจาก worker)',
+              )}
+              {row(
+                'Scheduler (รอบทำงานล่าสุด)',
+                h.worker.lastTickAt ? h.worker.lastErrorClass === null : null,
+                h.worker.lastTickAt
+                  ? `${preciseText(h.worker.lastTickAt)} · ใช้เวลา ${h.worker.lastTickMs ?? '—'} ms${h.worker.lastErrorClass ? ` · ผิดพลาด: ${h.worker.lastErrorClass}` : ''} · ตรวจคิวล่าสุด ${h.worker.lastReconcileAt ? preciseText(h.worker.lastReconcileAt) : '—'}`
+                  : '—',
+              )}
+              {row(
+                'โหมดการส่งออก',
+                null,
+                h.line.outbound === 'unknown' ? 'ไม่ทราบ (ไม่มี worker ทำงาน)' : h.line.outbound,
+              )}
+              {row(
+                'การควบคุมการส่ง',
+                h.notificationEngine.control === 'RUNNING' ? true : false,
+                h.notificationEngine.control === 'RUNNING'
+                  ? 'ส่งได้'
+                  : h.notificationEngine.control === 'PAUSED'
+                    ? 'หยุดชั่วคราว'
+                    : 'หยุดฉุกเฉิน',
+              )}
+              {row(
+                'คิวการส่ง',
+                h.notificationEngine.oldestDueAgeSeconds === null ||
+                  h.notificationEngine.oldestDueAgeSeconds < 120,
+                `ในคิว ${h.notificationEngine.queueDepth} · ถึงเวลาแล้ว ${h.notificationEngine.dueNow} · รอส่งซ้ำ ${h.notificationEngine.retryPending}${h.notificationEngine.oldestDueAgeSeconds !== null ? ` · ค้างนานสุด ${h.notificationEngine.oldestDueAgeSeconds} วินาที` : ''}`,
+              )}
+              {row(
+                'LINE รับข้อความล่าสุด',
+                null,
+                h.notificationEngine.lastAcceptedAt
+                  ? preciseText(h.notificationEngine.lastAcceptedAt)
+                  : 'ยังไม่มี',
+              )}
+              {row(
+                'ข้อมูลโควตาที่ worker อ่าน',
+                h.quotaFreshness.ageSeconds === null ? null : h.quotaFreshness.ageSeconds <= 900,
+                h.quotaFreshness.lastReadAt
+                  ? `อ่านเมื่อ ${preciseText(h.quotaFreshness.lastReadAt)} (${Math.round((h.quotaFreshness.ageSeconds ?? 0) / 60)} นาทีที่แล้ว)`
+                  : 'ยังไม่เคยอ่าน (การส่งจริงถูกปิดกั้นจนกว่าจะอ่านได้)',
+              )}
+              {row(
+                'Webhook (เหตุการณ์ที่ประมวลผล)',
+                null,
+                h.webhook.lastEventAt
+                  ? `ล่าสุด ${preciseText(h.webhook.lastEventAt)} · 24 ชม. ${h.webhook.events24h} เหตุการณ์`
+                  : 'ยังไม่มีเหตุการณ์',
+              )}
             </tbody>
           </table>
-          <p className="adm-fine">“ยังไม่เปิดใช้งาน” ไม่ได้หมายความว่าทำงานปกติ</p>
+          <p className="adm-fine">
+            “ตั้งค่าแล้ว” ไม่ได้หมายความว่าทำงานอยู่ — worker นับว่าทำงานเมื่อส่งสัญญาณภายใน 90 วินาทีเท่านั้น
+          </p>
         </section>
       )}
     </AdminPage>
@@ -608,7 +749,15 @@ export function SettingsPage() {
             </tr>
             <tr>
               <th scope="row">การส่งข้อความ LINE</th>
-              <td>ปิด — ระบบส่ง การบำรุงรักษา และสวิตช์ฟีเจอร์จะเปิดใน EP03 เมื่อบังคับใช้ได้จริง</td>
+              <td>
+                ตั้งที่ worker (FLOW_OUTBOUND_MODE): DISABLED เป็นค่าเริ่มต้น · DRY_RUN ไม่ส่งจริง · LIVE_TEST
+                ส่งได้เฉพาะปลายทางที่อนุมัติ ภายในเวลาและเพดานที่กำหนด · PRODUCTION ยังไม่เปิดใน EP03 ·
+                หยุดชั่วคราว/หยุดฉุกเฉินที่หน้า “การแจ้งเตือน”
+              </td>
+            </tr>
+            <tr>
+              <th scope="row">แจ้งเตือนที่เลยเวลา</th>
+              <td>ไม่ส่งย้อนหลังเมื่อช้ากว่า 10 นาที (ปิดเป็น “หมดเวลา”) · ไม่ส่งข้อมูลทดสอบ EP02</td>
             </tr>
           </tbody>
         </table>

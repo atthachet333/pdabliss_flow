@@ -1,0 +1,155 @@
+/**
+ * Worker runtime factory (EP03), imported by apps/worker as `@flow/api/worker-runtime`.
+ * It wires the guarded MariaDB store, the notification engine and — ONLY in LIVE_TEST — the
+ * outbound push client. The worker process owns the loop, signals and heartbeat cadence.
+ */
+import { hostname } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { OutboundMode } from '@flow/shared';
+import { loadSecretFile, mergeEnv } from './config/secret-file.js';
+import { DB_NAMES } from './db/guard.js';
+import { loadActor } from './http/context.js';
+import { createLineMessagingReader } from './line/messaging.js';
+import { createLinePushClient } from './line/outbound.js';
+import { AppointmentService } from './domain/appointments.js';
+import { SeriesService } from './domain/series.js';
+import {
+  DEFAULT_ENGINE_CONFIG,
+  type EngineLog,
+  type LiveTestConfig,
+  NotificationEngine,
+  type TickResult,
+} from './notifications/engine.js';
+import { createPrismaClient, PrismaStore } from './store/prisma.js';
+import type { HeartbeatRow, Store } from './store/types.js';
+
+export const WORKER_VERSION = '0.3.0-ep03';
+const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+
+export interface WorkerSettings {
+  mode: OutboundMode;
+  pollMs: number;
+  batchSize: number;
+  liveTest: LiveTestConfig | null;
+  assetBaseUrl: string | null;
+}
+
+export interface WorkerRuntime {
+  workerId: string;
+  engine: NotificationEngine;
+  store: Store;
+  tick(stopping: () => boolean): Promise<TickResult>;
+  heartbeat(extra: Partial<HeartbeatRow>): Promise<void>;
+  extendSeries(): Promise<{ extended: number; created: number; paused: number }>;
+  refreshQuota(): Promise<'ok' | 'unavailable' | 'skipped'>;
+  close(): Promise<void>;
+}
+
+/** Loads the external secret file + process env (process env wins), never echoing values. */
+export function loadWorkerEnv(): Record<string, string | undefined> {
+  const secrets = loadSecretFile({ projectRoot: PROJECT_ROOT });
+  return mergeEnv(secrets.values, process.env, secrets.dir);
+}
+
+export async function createWorkerRuntime(
+  env: Record<string, string | undefined>,
+  settings: WorkerSettings,
+  log: EngineLog,
+): Promise<WorkerRuntime> {
+  if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not configured');
+  const purpose =
+    env.NODE_ENV === 'test' && env.FLOW_DB_PURPOSE === 'test' ? 'test' : 'dev-runtime';
+  const store = new PrismaStore(createPrismaClient(env.DATABASE_URL, purpose));
+  try {
+    await store.verifyConnection(purpose === 'test' ? DB_NAMES.test : DB_NAMES.dev);
+  } catch (e) {
+    await store.close().catch(() => undefined);
+    throw new Error(
+      `database check failed (${e instanceof Error && e.message.startsWith('Connected') ? e.message : 'connection refused or not ready'})`,
+    );
+  }
+  const token = env.LINE_CHANNEL_ACCESS_TOKEN ?? null;
+  const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
+  if (settings.mode === 'LIVE_TEST' && !token)
+    throw new Error('LIVE_TEST requires LINE_CHANNEL_ACCESS_TOKEN');
+  const pusher =
+    settings.mode === 'LIVE_TEST' && token ? createLinePushClient({ accessToken: token }) : null;
+  const workerId = `${hostname().slice(0, 24)}-${process.pid}-${randomUUID().slice(0, 8)}`;
+  const clock = () => new Date();
+  const publicBase = env.PUBLIC_BASE_URL?.startsWith('https://') ? env.PUBLIC_BASE_URL : null;
+  const engine = new NotificationEngine(
+    { store, clock, pusher, reader, log },
+    {
+      ...DEFAULT_ENGINE_CONFIG,
+      workerId,
+      mode: settings.mode,
+      liveTest: settings.liveTest,
+      batchSize: settings.batchSize,
+      liffId: env.LINE_LIFF_ID ?? null,
+      linkBase: publicBase ?? DEFAULT_ENGINE_CONFIG.linkBase,
+      assetBaseUrl: settings.assetBaseUrl,
+    },
+  );
+  const appointments = new AppointmentService(store, clock, publicBase);
+  const series = new SeriesService(store, clock, appointments, (id) => loadActor(store, id));
+  appointments.series = series;
+  const startedAt = clock();
+  let ticks = 0;
+  let lastTickAt: Date | null = null;
+  let lastTickMs: number | null = null;
+  let lastErrorClass: string | null = null;
+
+  const beat = async (extra: Partial<HeartbeatRow>) => {
+    await store.upsertHeartbeat({
+      workerId,
+      startedAt,
+      lastBeatAt: clock(),
+      stoppedAt: null,
+      mode: settings.mode,
+      version: WORKER_VERSION,
+      ticks,
+      lastTickAt,
+      lastTickMs,
+      lastReconcileAt: engine.lastReconcileAt,
+      lastProviderSuccessAt: engine.lastProviderSuccessAt,
+      lastErrorClass,
+      liveTestCap: settings.liveTest?.cap ?? null,
+      liveTestUntil: settings.liveTest?.until ?? null,
+      liveSession: settings.liveTest?.session ?? null,
+      allowListSize: settings.liveTest?.allowList.size ?? null,
+      ...extra,
+    });
+  };
+
+  return {
+    workerId,
+    engine,
+    store,
+    async tick(stopping) {
+      const t0 = Date.now();
+      try {
+        const r = await engine.tick({ stopping });
+        lastErrorClass = null;
+        return r;
+      } catch (e) {
+        lastErrorClass = e instanceof Error ? e.name.slice(0, 60) : 'unknown';
+        throw e;
+      } finally {
+        ticks += 1;
+        lastTickAt = clock();
+        lastTickMs = Date.now() - t0;
+      }
+    },
+    heartbeat: beat,
+    extendSeries: () => series.extendAll(),
+    async refreshQuota() {
+      if (settings.mode !== 'LIVE_TEST') return 'skipped';
+      return engine.refreshQuota();
+    },
+    async close() {
+      await store.close();
+    },
+  };
+}

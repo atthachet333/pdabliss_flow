@@ -74,8 +74,8 @@ export function TodayPage() {
               </div>
               {!d.reminders.deliveryEnabled ? (
                 <Notice tone="info">
-                  <BellRing aria-hidden className="inline-icon" /> FLOW คำนวณเวลาแจ้งเตือนไว้ให้แล้ว
-                  แต่ยังไม่มีการส่งข้อความ LINE จริง — ระบบส่งจะเปิดในเฟสถัดไป
+                  <BellRing aria-hidden className="inline-icon" /> FLOW ตั้งเวลาแจ้งเตือนไว้ให้แล้ว
+                  แต่ขณะนี้ระบบส่งข้อความ LINE ไม่ได้เปิดส่งจริง — สถานะการส่งของแต่ละนัดดูได้ในหน้ารายละเอียด
                 </Notice>
               ) : null}
               <h2 className="section-title">วันนี้</h2>

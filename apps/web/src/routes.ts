@@ -23,6 +23,8 @@ export const APP_ROUTE_PATTERNS: readonly RegExp[] = [
   // EP02 consolidated: desktop Platform Administration Center (same origin, no new port).
   /^\/admin\/(requests|users|workspaces|permissions|invitations|groups|activity|notifications|quota|friends|health|audit|settings)$/,
   new RegExp(`^/admin/(users|workspaces)/${UUID}$`),
+  // EP03 notification control sub-pages (mirrors apps/api/src/gateway.ts).
+  /^\/admin\/notifications\/(deliveries|plan|templates)$/,
   /^\/settings\/(preferences|privacy)$/,
   /^\/invite\/[A-Za-z0-9_-]{43}$/,
 ];

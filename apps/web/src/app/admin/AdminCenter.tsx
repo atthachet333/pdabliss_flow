@@ -3,8 +3,8 @@
  *
  * Same origin, API, session and database as the LIFF app; only the layout differs. Every
  * page calls the existing authorized /api/v1 endpoints — the server decides what each role
- * may see or do, this UI only mirrors it. Areas that depend on the EP03 notification engine
- * show an honest "not enabled yet" page instead of numbers.
+ * may see or do, this UI only mirrors it. EP03 areas show real worker, queue and LINE data;
+ * anything unknown or not configured is labelled, never shown as zero.
  */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, Route, Routes, useLocation } from 'react-router';
@@ -33,14 +33,8 @@ import { errorCode, errorText, useApp } from '../core';
 import { Confirm } from '../ui';
 import './admin.css';
 import { DashboardPage } from './Dashboard';
-import {
-  ActivityPage,
-  FriendsPage,
-  HealthPage,
-  NotificationsPage,
-  QuotaPage,
-  SettingsPage,
-} from './Operations';
+import { ActivityPage, FriendsPage, HealthPage, QuotaPage, SettingsPage } from './Operations';
+import { DeliveriesPage, NotificationsPage, PlanPage, TemplatesPage } from './Notifications';
 import { RequestsPage, UserDetailPage, UsersPage } from './People';
 import {
   AuditPage,
@@ -103,6 +97,9 @@ const TITLES: [RegExp, string, string?][] = [
   [/^\/admin\/friends/, 'เพื่อน LINE', 'LINE'],
   [/^\/admin\/quota/, 'โควตาข้อความ LINE', 'LINE'],
   [/^\/admin\/activity/, 'ศูนย์กิจกรรม', 'การทำงานของระบบ'],
+  [/^\/admin\/notifications\/deliveries/, 'ประวัติการส่ง', 'การแจ้งเตือน'],
+  [/^\/admin\/notifications\/plan/, 'ทดลองคำนวณการส่ง', 'การแจ้งเตือน'],
+  [/^\/admin\/notifications\/templates/, 'ตัวอย่างข้อความ Sally', 'การแจ้งเตือน'],
   [/^\/admin\/notifications/, 'การแจ้งเตือน', 'การทำงานของระบบ'],
   [/^\/admin\/health/, 'สถานะระบบ', 'การทำงานของระบบ'],
   [/^\/admin\/audit/, 'บันทึกความปลอดภัย', 'การทำงานของระบบ'],
@@ -319,6 +316,9 @@ export default function AdminCenter() {
                   <Route path="quota" element={<QuotaPage />} />
                   <Route path="activity" element={<ActivityPage />} />
                   <Route path="notifications" element={<NotificationsPage />} />
+                  <Route path="notifications/deliveries" element={<DeliveriesPage />} />
+                  <Route path="notifications/plan" element={<PlanPage />} />
+                  <Route path="notifications/templates" element={<TemplatesPage />} />
                   <Route path="health" element={<HealthPage />} />
                   <Route path="settings" element={<SettingsPage />} />
                 </>

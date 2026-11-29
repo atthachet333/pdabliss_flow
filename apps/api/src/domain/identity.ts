@@ -6,6 +6,7 @@
  * no CLI for ordinary users. Status changes bump `authzVersion` and end sessions where the
  * user must lose access immediately (suspend, revoke).
  */
+import { suppressQueuedForDestination } from '../notifications/reconcile.js';
 import {
   type Clock,
   ApiError,
@@ -382,6 +383,10 @@ export class IdentityService {
         // No private notification may reach a suspended or revoked account.
         await tx.updateDestination(privateChat.id, { status: 'DISABLED' }, now);
       }
+      // EP03: queued private deliveries are suppressed with the status change (never replayed
+      // after reinstatement or reactivation — the 10-minute stale rule also applies).
+      if (to !== 'ACTIVE' && privateChat)
+        await suppressQueuedForDestination(tx, privateChat.id, 'recipient-inactive', now);
       if (action === 'revoke') {
         let removed = 0;
         for (const m of await tx.listMembershipsForUser(target.id, ['ACTIVE'])) {

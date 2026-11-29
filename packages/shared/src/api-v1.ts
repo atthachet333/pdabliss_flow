@@ -3,6 +3,7 @@
  * (consumed by the web app). DTOs never contain LINE ids, token hashes or raw Prisma rows.
  * Endpoint reference: docs/EP02-API.md.
  */
+import type { DeliveryStatus } from './notifications.js';
 import { z } from 'zod';
 import { CATEGORY_IDS, type CategoryId } from './domain.js';
 import type { MemberColorId } from './member-colors.js';
@@ -177,6 +178,16 @@ export interface ReminderDto {
   status: ReminderRuleStatus;
   fireAt: string | null;
   labelTh: string;
+  /**
+   * EP03: delivery state per destination of this reminder instant, for viewers of the
+   * appointment. Empty until the worker queues it (within ~26 h). Acceptance ≠ read.
+   */
+  deliveries?: {
+    destinationId: string;
+    status: DeliveryStatus;
+    reason: string | null;
+    at: string | null;
+  }[];
 }
 
 export interface BillDto {

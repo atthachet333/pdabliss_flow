@@ -34,16 +34,30 @@ const CARDS: { key: AdminMetricKey; label: string; icon: LucideIcon; hint?: stri
   { key: 'groupsPending', label: 'กลุ่ม LINE รอลงทะเบียน', icon: MessageCircle },
   { key: 'groupsRegistered', label: 'กลุ่ม LINE ที่ลงทะเบียน', icon: MessageCircle },
   { key: 'remindersCalculated', label: 'เวลาแจ้งเตือนที่คำนวณไว้ (7 วัน)', icon: Activity },
-  { key: 'notificationFailures', label: 'การส่งที่ล้มเหลว', icon: Bell },
+  { key: 'deliveriesPending', label: 'รอส่ง / กำลังส่ง (30 วัน)', icon: Bell },
+  { key: 'deliveriesRetry', label: 'รอส่งซ้ำ', icon: Bell },
+  { key: 'deliveriesAccepted', label: 'LINE รับข้อความแล้ว (30 วัน)', icon: Bell },
+  { key: 'notificationFailures', label: 'ส่งไม่สำเร็จ / ไม่ทราบผล', icon: Bell },
+  { key: 'deliveriesSuppressed', label: 'ไม่ส่งตามเงื่อนไข', icon: Bell },
+  { key: 'deliveriesExpired', label: 'หมดเวลา ไม่ได้ส่ง', icon: Bell },
   { key: 'quota', label: 'โควตาข้อความ LINE', icon: Gauge },
-  { key: 'friends', label: 'เพื่อน LINE ของ Sally', icon: Users },
+  { key: 'followers', label: 'ผู้ติดตาม LINE OA (สถิติ)', icon: Users },
+  { key: 'friends', label: 'เพื่อนที่ FLOW ระบุตัวได้', icon: Users },
+  { key: 'worker', label: 'Worker ระบบส่ง', icon: HeartPulse },
   { key: 'health', label: 'สถานะระบบ', icon: HeartPulse },
   { key: 'audit24h', label: 'เหตุการณ์ความปลอดภัย (24 ชม.)', icon: ScrollText },
 ];
 
 function value(key: AdminMetricKey, m: MetricDto): { main: string; sub?: string } {
-  if (m.status === 'not-enabled') return { main: 'ยังไม่เปิด', sub: 'EP03' };
-  if (m.status === 'unavailable' && m.value === null) return { main: 'ไม่พร้อม', sub: 'ดูรายละเอียด' };
+  if (m.status === 'not-enabled') return { main: 'ไม่มีในบัญชีนี้' };
+  if (m.status === 'not-configured') return { main: 'ไม่ได้ตั้งค่า', sub: 'ดูรายละเอียด' };
+  if (m.status === 'disabled') return { main: 'ปิดอยู่' };
+  if (key === 'worker' && m.status !== 'measured')
+    return { main: m.status === 'stale' ? 'ไม่ตอบสนอง' : 'ไม่ทำงาน', sub: 'ดูสถานะระบบ' };
+  if (m.status === 'stale' && m.value !== null) return { main: String(m.value), sub: 'ข้อมูลเก่า' };
+  if ((m.status === 'unavailable' || m.status === 'stale') && m.value === null)
+    return { main: 'ไม่พร้อม', sub: 'ดูรายละเอียด' };
+  if (key === 'worker') return { main: 'ทำงาน', sub: `${m.value} ตัว` };
   if (key === 'quota')
     return {
       main: m.total !== null && m.total !== undefined ? `${m.value} / ${m.total}` : `${m.value}`,
@@ -89,6 +103,12 @@ export function DashboardPage() {
                     </span>
                     <span className="adm-kpi__value f-num">{v.main}</span>
                     {v.sub ? <span className="adm-kpi__sub">{v.sub}</span> : null}
+                    {m.asOf ? (
+                      <span className="adm-kpi__sub">
+                        {m.source === 'line' ? 'LINE' : m.source === 'worker' ? 'worker' : 'FLOW'} ·{' '}
+                        {/^d{4}-d{2}-d{2}$/.test(m.asOf) ? m.asOf : fireText(m.asOf)}
+                      </span>
+                    ) : null}
                     {m.noteTh ? (
                       <span className="adm-kpi__note" id={`kpi-${c.key}`}>
                         {m.noteTh}

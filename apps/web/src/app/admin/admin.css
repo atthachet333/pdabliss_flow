@@ -789,3 +789,77 @@ html:has(.adm) {
     border-top-color: var(--flow-forest);
   }
 }
+
+/* ───────── EP03 notification control */
+.adm-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin: 0 0 var(--sp-3);
+}
+.adm-ctl__state {
+  display: inline-block;
+  padding: 2px 12px;
+  border-radius: var(--r-pill);
+  font-weight: 700;
+  background: var(--flow-mint);
+  color: var(--flow-forest);
+}
+.adm-ctl--paused .adm-ctl__state {
+  background: #fff1c7;
+  color: #6b4b00;
+}
+.adm-ctl--emergency_stop .adm-ctl__state {
+  background: #b3261e;
+  color: #fff;
+}
+.adm-ctl__actions,
+.adm-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0;
+}
+.adm-check {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  margin-top: var(--sp-3);
+  font-size: var(--fs-sm);
+}
+.adm-check input {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+.adm-deliv {
+  display: block;
+}
+.adm-dst--accepted {
+  background: var(--flow-mint);
+  color: var(--flow-forest);
+}
+.adm-dst--failed,
+.adm-dst--delivery_uncertain,
+.adm-dst--quota_blocked {
+  background: #fce8e6;
+  color: #8c1d18;
+}
+.adm-dst--retry_pending,
+.adm-dst--sending,
+.adm-dst--claimed {
+  background: #fff1c7;
+  color: #6b4b00;
+}
+.adm-row--detail td {
+  background: var(--canvas);
+}
+.sfx-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: var(--sp-4);
+  margin: var(--sp-4) 0 0;
+  padding: 0;
+  list-style: none;
+}

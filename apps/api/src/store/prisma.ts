@@ -32,6 +32,16 @@ import {
   type LineIdentityRow,
   type MemberRow,
   type PreferenceRow,
+  type ControlRow,
+  type DeliveryPatch,
+  type DeliveryQuery,
+  type DeliveryRow,
+  type DeliveryStatus,
+  type DueReminderRow,
+  type FriendshipStatus,
+  type HeartbeatRow,
+  type LineFriendRow,
+  type QuotaMonthRow,
   type ReminderActivityRow,
   type ReminderStatus,
   type SeriesRow,
@@ -45,6 +55,35 @@ import {
 } from './types.js';
 
 type Db = PrismaClient | Prisma.TransactionClient;
+
+type PDelivery = Prisma.NotificationDeliveryGetPayload<object>;
+const mapDelivery = (d: PDelivery): DeliveryRow => ({ ...d, dedupeKey: d.dedupeKey });
+const mapQuota = (q: Prisma.LineQuotaMonthGetPayload<object>): QuotaMonthRow => ({
+  ...q,
+  providerType: q.providerType === 'limited' || q.providerType === 'none' ? q.providerType : null,
+});
+
+function deliveryWhere(
+  q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
+): Prisma.NotificationDeliveryWhereInput {
+  const fire =
+    q.fireFrom || q.fireTo
+      ? {
+          fireAt: {
+            ...(q.fireFrom ? { gte: q.fireFrom } : {}),
+            ...(q.fireTo ? { lte: q.fireTo } : {}),
+          },
+        }
+      : {};
+  return {
+    ...(q.statuses ? { status: { in: q.statuses } } : {}),
+    ...fire,
+    ...(q.appointmentIds ? { appointmentId: { in: q.appointmentIds } } : {}),
+    ...(q.destinationIds ? { destinationId: { in: q.destinationIds } } : {}),
+    ...(q.liveSession !== undefined ? { liveSession: q.liveSession } : {}),
+    ...(q.dueBefore ? { nextAttemptAt: { lte: q.dueBefore } } : {}),
+  };
+}
 
 const bytes = (b: Uint8Array): Uint8Array<ArrayBuffer> => Uint8Array.from(b);
 const toDate = (d: string): Date => new Date(`${d}T00:00:00.000Z`);
@@ -903,5 +942,276 @@ export class PrismaStore implements Store {
       skip: q.offset ?? 0,
     });
     return rows.map(mapAudit);
+  }
+
+  // ───────── EP03 notification engine
+  async listDueReminders(q: {
+    fireFrom: Date;
+    fireTo: Date;
+    after?: { fireAt: Date; id: string };
+    limit: number;
+  }): Promise<DueReminderRow[]> {
+    const rows = await this.db.reminderRule.findMany({
+      where: {
+        status: 'SCHEDULED',
+        fireAt: { gte: q.fireFrom, lte: q.fireTo },
+        ...(q.after
+          ? {
+              OR: [
+                { fireAt: { gt: q.after.fireAt } },
+                { fireAt: q.after.fireAt, id: { gt: q.after.id } },
+              ],
+            }
+          : {}),
+      },
+      include: { appointment: { include: { destinations: true } } },
+      orderBy: [{ fireAt: 'asc' }, { id: 'asc' }],
+      take: q.limit,
+    });
+    return rows.map(({ appointment, ...rule }) => {
+      const { destinations, ...a } = appointment;
+      return { rule, appointment: mapAppointment(a), destinations };
+    });
+  }
+  async insertDeliveries(rows: DeliveryRow[]) {
+    if (!rows.length) return 0;
+    const r = await guarded(
+      this.db.notificationDelivery.createMany({
+        data: rows.map((d) => ({ ...d, dedupeKey: bytes(d.dedupeKey) })),
+        skipDuplicates: true,
+      }),
+    );
+    return r.count;
+  }
+  async getDelivery(id: string) {
+    const d = await this.db.notificationDelivery.findUnique({ where: { id } });
+    return d ? mapDelivery(d) : null;
+  }
+  async listDeliveries(q: DeliveryQuery) {
+    const dir = q.order === 'desc' ? 'desc' : 'asc';
+    const rows = await this.db.notificationDelivery.findMany({
+      where: deliveryWhere(q),
+      orderBy: [{ fireAt: dir }, { id: 'asc' }],
+      take: q.limit,
+      skip: q.offset ?? 0,
+    });
+    return rows.map(mapDelivery);
+  }
+  async countDeliveries(
+    q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
+  ) {
+    const rows = await this.db.notificationDelivery.groupBy({
+      by: ['status'],
+      where: deliveryWhere(q),
+      _count: { _all: true },
+    });
+    const out: Partial<Record<DeliveryStatus, number>> = {};
+    for (const r of rows) out[r.status] = r._count._all;
+    return out;
+  }
+  async oldestDue(now: Date) {
+    const r = await this.db.notificationDelivery.findFirst({
+      where: { status: { in: ['PENDING', 'RETRY_PENDING'] }, nextAttemptAt: { lte: now } },
+      orderBy: [{ nextAttemptAt: 'asc' }],
+      select: { nextAttemptAt: true },
+    });
+    return r?.nextAttemptAt ?? null;
+  }
+  async claimDeliveries(q: { now: Date; limit: number; workerId: string; leaseUntil: Date }) {
+    const limit = Math.max(1, Math.min(100, Math.floor(q.limit)));
+    // 1. Candidates from a plain (non-locking) read outside any transaction. A locking read with
+    //    IN + ORDER BY would lock every scanned row before LIMIT and starve other workers.
+    const candidates = await this.db.notificationDelivery.findMany({
+      where: { status: { in: ['PENDING', 'RETRY_PENDING'] }, nextAttemptAt: { lte: q.now } },
+      orderBy: [{ nextAttemptAt: 'asc' }, { id: 'asc' }],
+      take: limit * 3,
+      select: { id: true },
+    });
+    // 2. Each candidate is claimed in its own short transaction whose FIRST statement is the
+    //    primary-key lock with SKIP LOCKED (no read view exists yet, so MariaDB's snapshot
+    //    isolation check cannot fire). A row another worker holds or already claimed is skipped.
+    const claimed: string[] = [];
+    for (const c of candidates) {
+      if (claimed.length >= limit) break;
+      const one = async (store: PrismaStore) => {
+        const locked = await store.db.$queryRaw<
+          { id: string }[]
+        >`SELECT id FROM notification_deliveries
+          WHERE id = ${c.id} AND status IN ('PENDING', 'RETRY_PENDING') AND nextAttemptAt <= ${q.now}
+          FOR UPDATE SKIP LOCKED`;
+        if (!locked.length) return false;
+        const n = await store.db.notificationDelivery.updateMany({
+          where: { id: c.id, status: { in: ['PENDING', 'RETRY_PENDING'] } },
+          data: {
+            status: 'CLAIMED',
+            leaseOwner: q.workerId,
+            leaseUntil: q.leaseUntil,
+            updatedAt: q.now,
+          },
+        });
+        return n.count === 1;
+      };
+      try {
+        if (await (this.nested ? one(this) : this.transaction((tx) => one(tx as PrismaStore))))
+          claimed.push(c.id);
+      } catch (e) {
+        if (!(e instanceof StoreTransactionConflictError)) throw e;
+      }
+    }
+    if (!claimed.length) return [];
+    const rows = await this.db.notificationDelivery.findMany({
+      where: { id: { in: claimed }, status: 'CLAIMED', leaseOwner: q.workerId },
+      orderBy: [{ nextAttemptAt: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(mapDelivery);
+  }
+  async updateDelivery(
+    id: string,
+    expect: { statuses: DeliveryStatus[]; leaseOwner?: string | null },
+    patch: DeliveryPatch,
+  ) {
+    const n = await this.db.notificationDelivery.updateMany({
+      where: {
+        id,
+        status: { in: expect.statuses },
+        ...(expect.leaseOwner !== undefined ? { leaseOwner: expect.leaseOwner } : {}),
+      },
+      data: patch,
+    });
+    return n.count === 1 ? this.getDelivery(id) : null;
+  }
+  async sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[]) {
+    const r = await this.db.notificationDelivery.aggregate({
+      where: { liveSession, status: { in: statuses } },
+      _sum: { estimatedCost: true },
+    });
+    return r._sum.estimatedCost ?? 0;
+  }
+  async sumDeliveryCost(q: { statuses: DeliveryStatus[]; since: Date }) {
+    const r = await this.db.notificationDelivery.aggregate({
+      where: { status: { in: q.statuses }, updatedAt: { gte: q.since } },
+      _sum: { estimatedCost: true },
+      _count: { _all: true },
+    });
+    return { jobs: r._count._all, cost: r._sum.estimatedCost ?? 0 };
+  }
+  async lastAcceptedAt() {
+    const r = await this.db.notificationDelivery.findFirst({
+      where: { acceptedAt: { not: null } },
+      orderBy: [{ acceptedAt: 'desc' }],
+      select: { acceptedAt: true },
+    });
+    return r?.acceptedAt ?? null;
+  }
+  async getControl() {
+    return (await this.db.notificationControl.findUnique({
+      where: { id: 'global' },
+    })) as ControlRow | null;
+  }
+  async ensureControl(row: ControlRow) {
+    await this.db.notificationControl.createMany({ data: [row], skipDuplicates: true });
+    return (await this.getControl()) as ControlRow;
+  }
+  async updateControl(expectedVersion: number, patch: Partial<Omit<ControlRow, 'id' | 'version'>>) {
+    const n = await this.db.notificationControl.updateMany({
+      where: { id: 'global', version: expectedVersion },
+      data: { ...patch, version: { increment: 1 } },
+    });
+    return n.count === 1 ? this.getControl() : null;
+  }
+  async lockQuotaMonth(month: string, now: Date) {
+    // Exclusive lock FIRST (an INSERT IGNORE on an existing row takes a shared lock, and two
+    // shared-then-exclusive upgrades deadlock). The row is created by the worker's quota
+    // refresh outside reservation transactions, so the insert path is rare.
+    const lock = () =>
+      this.db.$queryRaw<
+        {
+          month: string;
+          providerType: string | null;
+          providerLimit: number | null;
+          providerUsed: number | null;
+          providerReadAt: Date | null;
+          reserved: number;
+          committedSinceRead: number;
+          committedTotal: number;
+          exhaustedAt: Date | null;
+          updatedAt: Date;
+        }[]
+      >`SELECT month, providerType, providerLimit, providerUsed, providerReadAt, reserved,
+          committedSinceRead, committedTotal, exhaustedAt, updatedAt
+        FROM line_quota_months WHERE month = ${month} FOR UPDATE`;
+    let rows = await lock();
+    if (!rows.length) {
+      await this.db.lineQuotaMonth.createMany({
+        data: [{ month, reserved: 0, committedSinceRead: 0, committedTotal: 0, updatedAt: now }],
+        skipDuplicates: true,
+      });
+      rows = await lock();
+    }
+    const r = rows[0];
+    if (!r) throw new Error('quota ledger row unavailable');
+    return mapQuota({
+      ...r,
+      providerLimit: r.providerLimit === null ? null : Number(r.providerLimit),
+      providerUsed: r.providerUsed === null ? null : Number(r.providerUsed),
+      reserved: Number(r.reserved),
+      committedSinceRead: Number(r.committedSinceRead),
+      committedTotal: Number(r.committedTotal),
+    });
+  }
+  async getQuotaMonth(month: string) {
+    const r = await this.db.lineQuotaMonth.findUnique({ where: { month } });
+    return r ? mapQuota(r) : null;
+  }
+  async updateQuotaMonth(month: string, patch: Partial<Omit<QuotaMonthRow, 'month'>>) {
+    await this.db.lineQuotaMonth.updateMany({ where: { month }, data: patch });
+  }
+  async upsertHeartbeat(row: HeartbeatRow) {
+    const { workerId, ...rest } = row;
+    await this.db.workerHeartbeat.upsert({ where: { workerId }, create: row, update: rest });
+  }
+  async listHeartbeats(q: { since: Date; limit: number }) {
+    return this.db.workerHeartbeat.findMany({
+      where: { lastBeatAt: { gte: q.since } },
+      orderBy: [{ lastBeatAt: 'desc' }],
+      take: q.limit,
+    });
+  }
+  async getLineFriend(lineUserId: string) {
+    return this.db.lineFriend.findUnique({ where: { lineUserId } });
+  }
+  async upsertLineFriend(row: LineFriendRow) {
+    const { id: _id, lineUserId, createdAt: _c, ...rest } = row;
+    await guarded(this.db.lineFriend.upsert({ where: { lineUserId }, create: row, update: rest }));
+  }
+  async listLineFriends(q: {
+    lineUserIds?: string[];
+    statuses?: FriendshipStatus[];
+    limit: number;
+    offset?: number;
+  }) {
+    return this.db.lineFriend.findMany({
+      where: {
+        ...(q.lineUserIds ? { lineUserId: { in: q.lineUserIds } } : {}),
+        ...(q.statuses ? { status: { in: q.statuses } } : {}),
+      },
+      orderBy: [{ lastEventAt: 'desc' }, { id: 'asc' }],
+      take: q.limit,
+      skip: q.offset ?? 0,
+    });
+  }
+  async countLineFriends() {
+    const rows = await this.db.lineFriend.groupBy({ by: ['status'], _count: { _all: true } });
+    const out: Partial<Record<FriendshipStatus, number>> = {};
+    for (const r of rows) out[r.status] = r._count._all;
+    return out;
+  }
+  async webhookStats(since: Date) {
+    const last = await this.db.webhookEvent.findFirst({
+      orderBy: [{ receivedAt: 'desc' }],
+      select: { receivedAt: true },
+    });
+    const count = await this.db.webhookEvent.count({ where: { receivedAt: { gte: since } } });
+    return { lastEventAt: last?.receivedAt ?? null, count };
   }
 }

@@ -12,7 +12,10 @@ import {
   type PreferencesDto,
   type ReminderRuleDto,
   DEFAULT_REMINDER_RULES,
+  DELIVERY_STATUSES,
+  addDaysToLocalDate,
   appointmentInputSchema,
+  zonedLocalToUtc,
   effectiveMemberColor,
   memberColorUpdateSchema,
   paymentUpdateSchema,
@@ -719,6 +722,97 @@ export function registerV1Routes(app: FastifyInstance, deps: V1Deps): void {
       v1.get('/admin/notifications', async (request, reply) => {
         const { actor } = await operations(request);
         return ok(reply, await deps.operations.notifications(actor));
+      });
+
+      // ───────── EP03 notification control (owner + recent LINE login, audited)
+      v1.post('/admin/notifications/control', async (request, reply) => {
+        const a = await operations(request);
+        requireRecentAuth(a, deps.clock());
+        const body = parse(
+          z
+            .object({
+              action: z.enum(['pause', 'resume', 'emergency-stop']),
+              reason: z.string().max(400),
+              reviewed: z.boolean().optional(),
+              expectedVersion: z.number().int().min(1).optional(),
+            })
+            .strict(),
+          request.body,
+        );
+        return ok(
+          reply,
+          await deps.operations.notificationAdmin.setControl(a.actor, body.action, {
+            reason: body.reason,
+            ...(body.reviewed !== undefined ? { reviewed: body.reviewed } : {}),
+            ...(body.expectedVersion !== undefined
+              ? { expectedVersion: body.expectedVersion }
+              : {}),
+          }),
+        );
+      });
+
+      v1.get('/admin/notifications/deliveries', async (request, reply) => {
+        const { actor } = await operations(request);
+        const q = parse(
+          pageQuery.extend({
+            status: z.enum(DELIVERY_STATUSES).optional(),
+            from: dateStr.optional(),
+            to: dateStr.optional(),
+          }),
+          request.query,
+        );
+        if (q.from && q.to && q.from > q.to) throw badRequest('RANGE_INVALID');
+        return ok(
+          reply,
+          await deps.operations.notificationAdmin.deliveries(actor, {
+            ...(q.status ? { status: q.status } : {}),
+            ...(q.from ? { from: zonedLocalToUtc(q.from, '00:00', 'Asia/Bangkok') } : {}),
+            ...(q.to
+              ? {
+                  to: new Date(
+                    zonedLocalToUtc(
+                      addDaysToLocalDate(q.to, 1),
+                      '00:00',
+                      'Asia/Bangkok',
+                    ).getTime() - 1,
+                  ),
+                }
+              : {}),
+            limit: q.limit,
+            offset: q.offset,
+          }),
+        );
+      });
+
+      v1.get('/admin/notifications/plan', async (request, reply) => {
+        const { actor } = await operations(request);
+        const q = parse(
+          z.object({ hours: z.coerce.number().int().min(1).max(72).default(24) }),
+          request.query,
+        );
+        return ok(reply, await deps.operations.notificationAdmin.plan(actor, q.hours));
+      });
+
+      v1.post('/admin/destinations/:id/reject', async (request, reply) => {
+        const a = await sensitive(request);
+        return ok(
+          reply,
+          await deps.destinations.reject(
+            a.actor,
+            assertUuid((request.params as { id: string }).id),
+          ),
+        );
+      });
+
+      v1.post('/admin/destinations/:id/unlink', async (request, reply) => {
+        const a = await sensitive(request);
+        return ok(
+          reply,
+          await deps.destinations.unlink(
+            a.actor,
+            assertUuid((request.params as { id: string }).id),
+          ),
+        );
       });
 
       v1.get('/admin/access-requests', async (request, reply) => {

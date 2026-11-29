@@ -8,7 +8,8 @@
  * webhook, read-only Messaging API status.
  * EP02: everything persistent goes through the Store port (MariaDB in dev/test/prod,
  * MemoryStore in unit tests): sessions, rate limits, users, workspaces, appointments,
- * webhook dedupe. /api/v1 serves the application. No endpoint sends LINE messages.
+ * webhook dedupe. /api/v1 serves the application. No API endpoint sends LINE messages: EP03
+ * delivery happens only in the separate worker process (apps/worker) under an outbound mode.
  * Without a store (no database configured) every auth/app route fails closed (503).
  */
 import { randomUUID } from 'node:crypto';
@@ -35,14 +36,11 @@ import {
   type IdTokenVerifier,
 } from './line/id-token.js';
 import { createLineMessagingReader, type LineMessagingReader } from './line/messaging.js';
-import {
-  registerWebhookRoute,
-  WEBHOOK_DEDUPE_RETENTION_MS,
-  WebhookRecorder,
-} from './line/webhook.js';
+import { registerWebhookRoute, WebhookRecorder } from './line/webhook.js';
+import { LineEventService } from './domain/line-events.js';
 
 export const SERVICE_NAME = 'pdabliss-flow-api';
-export const SERVICE_VERSION = '0.2.0-ep02';
+export const SERVICE_VERSION = '0.3.0-ep03';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -225,6 +223,8 @@ export function buildApp({
   const identity = store ? new IdentityService(store, clock, sessions) : null;
   const destinations = store ? new DestinationService(store, clock) : null;
   const recorder = new WebhookRecorder(now);
+  const lineEvents =
+    store && destinations ? new LineEventService(store, clock, destinations, messaging) : null;
 
   let botUserId: string | null = integration?.line.botUserId ?? null;
   const resolveBotUserId = async (): Promise<string | null> => {
@@ -259,17 +259,10 @@ export function buildApp({
     resolveBotUserId,
     recorder,
     persistence: {
-      claim: async (eventId, type, sourceType) => {
-        const at = clock();
-        return (store as Store).recordWebhookEvent({
-          eventId,
-          type,
-          sourceType,
-          receivedAt: at,
-          expiresAt: new Date(at.getTime() + WEBHOOK_DEDUPE_RETENTION_MS),
-        });
+      process: async (e) => {
+        if (!lineEvents) throw new Error('webhook persistence unavailable');
+        return lineEvents.process(e);
       },
-      onGroupEvent: async (kind, groupId) => destinations?.onGroupEvent(kind, groupId),
     },
   });
   app.decorate('flowExtendSeries', null);

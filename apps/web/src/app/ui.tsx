@@ -138,7 +138,7 @@ export function AppointmentCard({
             </span>
           ) : null}
           {a.scheduledReminders > 0 ? (
-            <span className="appt__rem" title="จำนวนเวลาแจ้งเตือนที่คำนวณไว้ (ยังไม่ส่งจริง)">
+            <span className="appt__rem" title="จำนวนเวลาแจ้งเตือนที่ตั้งไว้">
               <Bell aria-hidden />
               {a.scheduledReminders}
             </span>

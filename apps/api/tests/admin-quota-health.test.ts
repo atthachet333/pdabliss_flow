@@ -85,8 +85,9 @@ describe('ADM08 / ADM09 server refresh semantics', () => {
     const b = await ops.health(actor);
     assert.equal(a.database.status, 'ok');
     assert.equal(b.checkedAt, '2026-11-28T06:00:41.000Z');
-    assert.equal(b.worker, 'not-enabled');
-    assert.equal(b.notificationEngine, 'not-enabled');
-    assert.equal(b.line.outbound, 'disabled');
+    assert.equal(b.worker.status, 'not-running', 'no heartbeat → not running');
+    assert.equal(b.notificationEngine.control, 'RUNNING');
+    assert.equal(b.notificationEngine.queueDepth, 0);
+    assert.equal(b.line.outbound, 'unknown');
   });
 });

@@ -298,6 +298,142 @@ export interface WebhookEventRow {
   expiresAt: Date;
 }
 
+// ───────────────────────── EP03 notification engine rows
+
+export type DeliveryStatus =
+  | 'PENDING'
+  | 'CLAIMED'
+  | 'SENDING'
+  | 'RETRY_PENDING'
+  | 'ACCEPTED'
+  | 'FAILED'
+  | 'SUPPRESSED'
+  | 'CANCELLED'
+  | 'EXPIRED'
+  | 'QUOTA_BLOCKED'
+  | 'DELIVERY_UNCERTAIN';
+export type OutboundMode = 'DISABLED' | 'DRY_RUN' | 'LIVE_TEST' | 'PRODUCTION';
+export type ControlState = 'RUNNING' | 'PAUSED' | 'EMERGENCY_STOP';
+export type FriendshipStatus = 'FOLLOWING' | 'BLOCKED' | 'UNKNOWN';
+
+export interface DeliveryRow {
+  id: string;
+  dedupeKey: Uint8Array;
+  appointmentId: string;
+  workspaceId: string;
+  ruleId: string;
+  ruleKind: ReminderKind;
+  offsetMinutes: number | null;
+  dayOffset: number | null;
+  localTime: string | null;
+  destinationId: string;
+  destinationKind: DestinationKind;
+  fireAt: Date;
+  expiresAt: Date;
+  appointmentVersion: number;
+  status: DeliveryStatus;
+  attempts: number;
+  nextAttemptAt: Date;
+  leaseOwner: string | null;
+  leaseUntil: Date | null;
+  retryKey: string;
+  maybeSent: boolean;
+  estimatedCost: number | null;
+  reservedCost: number;
+  quotaMonth: string | null;
+  mode: OutboundMode | null;
+  liveSession: string | null;
+  templateId: string | null;
+  reasonCode: string | null;
+  httpStatus: number | null;
+  providerRequestId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+  firstAttemptAt: Date | null;
+  acceptedAt: Date | null;
+  completedAt: Date | null;
+}
+
+export type DeliveryPatch = Partial<
+  Omit<DeliveryRow, 'id' | 'dedupeKey' | 'appointmentId' | 'destinationId' | 'fireAt' | 'createdAt'>
+>;
+
+export interface DeliveryQuery {
+  statuses?: DeliveryStatus[];
+  fireFrom?: Date;
+  fireTo?: Date;
+  appointmentIds?: string[];
+  destinationIds?: string[];
+  liveSession?: string;
+  order?: 'asc' | 'desc';
+  limit: number;
+  offset?: number;
+}
+
+export interface ControlRow {
+  id: string;
+  state: ControlState;
+  reason: string | null;
+  changedByUserId: string | null;
+  changedAt: Date | null;
+  quarantineBefore: Date | null;
+  version: number;
+  updatedAt: Date;
+}
+
+export interface QuotaMonthRow {
+  month: string;
+  providerType: 'limited' | 'none' | null;
+  providerLimit: number | null;
+  providerUsed: number | null;
+  providerReadAt: Date | null;
+  reserved: number;
+  committedSinceRead: number;
+  committedTotal: number;
+  exhaustedAt: Date | null;
+  updatedAt: Date;
+}
+
+export interface HeartbeatRow {
+  workerId: string;
+  startedAt: Date;
+  lastBeatAt: Date;
+  stoppedAt: Date | null;
+  mode: OutboundMode;
+  version: string;
+  ticks: number;
+  lastTickAt: Date | null;
+  lastTickMs: number | null;
+  lastReconcileAt: Date | null;
+  lastProviderSuccessAt: Date | null;
+  lastErrorClass: string | null;
+  liveTestCap: number | null;
+  liveTestUntil: Date | null;
+  liveSession: string | null;
+  allowListSize: number | null;
+}
+
+export interface LineFriendRow {
+  id: string;
+  lineUserId: string;
+  status: FriendshipStatus;
+  firstFollowAt: Date | null;
+  lastFollowAt: Date | null;
+  lastUnfollowAt: Date | null;
+  lastEventAt: Date;
+  displayName: string | null;
+  profileObservedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** A SCHEDULED reminder rule with its appointment and destinations (materialization input). */
+export interface DueReminderRow {
+  rule: ReminderRuleRow;
+  appointment: AppointmentRow;
+  destinations: AppointmentDestinationRow[];
+}
+
 /** Visibility-filtered appointment query (the ONLY way to list appointments). */
 export interface AppointmentQuery {
   viewerUserId: string;
@@ -526,6 +662,77 @@ export interface Store {
   countAudit(q: { since: Date }): Promise<number>;
   listIdentities(userIds: string[]): Promise<LineIdentityRow[]>;
   countOpenSessions(userId: string, now: Date): Promise<number>;
+
+  // ───────── EP03 notification engine
+  /** SCHEDULED rules with fireAt in [fireFrom, fireTo], earliest first (bounded). */
+  listDueReminders(q: {
+    fireFrom: Date;
+    fireTo: Date;
+    /** Keyset cursor: rows strictly after (fireAt, id). */
+    after?: { fireAt: Date; id: string };
+    limit: number;
+  }): Promise<DueReminderRow[]>;
+  /** Inserts deliveries, silently skipping rows whose dedupeKey already exists. Returns inserted. */
+  insertDeliveries(rows: DeliveryRow[]): Promise<number>;
+  getDelivery(id: string): Promise<DeliveryRow | null>;
+  listDeliveries(q: DeliveryQuery): Promise<DeliveryRow[]>;
+  countDeliveries(
+    q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
+  ): Promise<Partial<Record<DeliveryStatus, number>>>;
+  /** Oldest nextAttemptAt among PENDING/RETRY_PENDING rows due before `now`. */
+  oldestDue(now: Date): Promise<Date | null>;
+  /**
+   * Atomically claims up to `limit` due PENDING/RETRY_PENDING deliveries (MariaDB:
+   * SELECT … FOR UPDATE SKIP LOCKED + conditional update). Two workers never claim one row.
+   */
+  claimDeliveries(q: {
+    now: Date;
+    limit: number;
+    workerId: string;
+    leaseUntil: Date;
+  }): Promise<DeliveryRow[]>;
+  /** Conditional update: applies only when the row still has one of `expect.statuses` (and lease owner). */
+  updateDelivery(
+    id: string,
+    expect: { statuses: DeliveryStatus[]; leaseOwner?: string | null },
+    patch: DeliveryPatch,
+  ): Promise<DeliveryRow | null>;
+  /** Sum of estimatedCost for deliveries of a live-test session in the given statuses. */
+  sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[]): Promise<number>;
+  sumDeliveryCost(q: {
+    statuses: DeliveryStatus[];
+    since: Date;
+  }): Promise<{ jobs: number; cost: number }>;
+  lastAcceptedAt(): Promise<Date | null>;
+
+  getControl(): Promise<ControlRow | null>;
+  /** Creates the control row when missing (idempotent); returns the current row. */
+  ensureControl(row: ControlRow): Promise<ControlRow>;
+  /** Optimistic on version; increments it. */
+  updateControl(
+    expectedVersion: number,
+    patch: Partial<Omit<ControlRow, 'id' | 'version'>>,
+  ): Promise<ControlRow | null>;
+
+  /** Row-locks (FOR UPDATE inside a transaction) and returns the month ledger, creating it when missing. */
+  lockQuotaMonth(month: string, now: Date): Promise<QuotaMonthRow>;
+  getQuotaMonth(month: string): Promise<QuotaMonthRow | null>;
+  updateQuotaMonth(month: string, patch: Partial<Omit<QuotaMonthRow, 'month'>>): Promise<void>;
+
+  upsertHeartbeat(row: HeartbeatRow): Promise<void>;
+  listHeartbeats(q: { since: Date; limit: number }): Promise<HeartbeatRow[]>;
+
+  getLineFriend(lineUserId: string): Promise<LineFriendRow | null>;
+  upsertLineFriend(row: LineFriendRow): Promise<void>;
+  listLineFriends(q: {
+    lineUserIds?: string[];
+    statuses?: FriendshipStatus[];
+    limit: number;
+    offset?: number;
+  }): Promise<LineFriendRow[]>;
+  countLineFriends(): Promise<Partial<Record<FriendshipStatus, number>>>;
+  /** Webhook health: newest receivedAt and count since `since`. */
+  webhookStats(since: Date): Promise<{ lastEventAt: Date | null; count: number }>;
 
   // idempotency
   getIdempotency(userId: string, scope: string, key: string): Promise<IdempotencyRow | null>;

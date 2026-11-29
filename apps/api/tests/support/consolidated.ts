@@ -558,7 +558,12 @@ export function defineConsolidated(label: string, makeStore: StoreFactory): void
         assert.equal(i.itemKind, null);
         assert.equal(i.precision, 'hour');
         assert.match(i.fireAt, /:00:00\.000Z$/);
-        assert.equal(i.delivery, 'not-enabled');
+        // EP03: per-destination delivery state — operational status only, no ids or recipients.
+        assert.ok(Array.isArray(i.delivery));
+        for (const d of i.delivery as { status: string; reason: string | null }[])
+          assert.ok(
+            ['NOT_QUEUED', 'PENDING', 'SUPPRESSED', 'CANCELLED', 'EXPIRED'].includes(d.status),
+          );
       }
       // The owner is not a company member → the shared title is redacted too; own title visible.
       assert.ok(!raw.includes('ประชุมใหญ่'));
@@ -603,8 +608,13 @@ export function defineConsolidated(label: string, makeStore: StoreFactory): void
         'unavailable',
         'no LINE token in tests → unavailable, not 0',
       );
-      assert.equal(ov.metrics.notificationFailures.status, 'not-enabled');
-      assert.equal(ov.metrics.friends.status, 'not-enabled');
+      // EP03: real FLOW-measured delivery counts; no worker running → not measured, value null.
+      assert.equal(ov.metrics.notificationFailures.status, 'measured');
+      assert.equal(ov.metrics.notificationFailures.value, 0);
+      assert.equal(ov.metrics.friends.status, 'measured');
+      assert.equal(ov.metrics.worker.status, 'unavailable');
+      assert.equal(ov.metrics.worker.value, null);
+      assert.equal(ov.metrics.followers.status, 'not-configured');
       const adminOv = (await gAdmin.get('/api/v1/admin/overview')).json();
       assert.equal(adminOv.ownerOnly, true);
       assert.equal(adminOv.metrics.quota, undefined, 'owner-only cards are not served to admins');
@@ -619,15 +629,19 @@ export function defineConsolidated(label: string, makeStore: StoreFactory): void
       const quota = (await owner.get('/api/v1/admin/quota')).json();
       assert.equal(quota.status, 'not-configured');
       assert.equal(quota.limit, null);
-      assert.equal(quota.reservations.status, 'not-enabled');
+      assert.equal(quota.reservations.status, 'measured');
+      assert.equal(quota.reservations.dispatch, 'quota-unavailable', 'never read → fail closed');
       const health = (await owner.get('/api/v1/admin/health')).json();
       assert.equal(health.database.status, 'ok');
-      assert.equal(health.line.outbound, 'disabled');
-      assert.equal(health.worker, 'not-enabled');
+      assert.equal(health.line.outbound, 'unknown', 'no worker running → mode unknown');
+      assert.equal(health.worker.status, 'not-running', 'never "healthy" without a heartbeat');
       const notif = (await owner.get('/api/v1/admin/notifications')).json();
-      assert.equal(notif.controls.emergencyStop, 'not-enabled', 'no fake emergency stop');
+      assert.equal(notif.controls.emergencyStop, true, 'real, persisted emergency stop (EP03)');
+      assert.equal(notif.engine, 'not-running');
+      assert.equal(notif.control.state, 'RUNNING');
       const friends = await owner.get('/api/v1/admin/friends');
-      assert.equal(friends.json().registry.status, 'not-enabled');
+      assert.equal(friends.json().registry.status, 'measured');
+      assert.equal(friends.json().registry.followerIdListing, 'not-available');
       assert.ok(
         friends
           .json()

@@ -813,6 +813,10 @@ export function LineGroups() {
   const load = useLoad(() => api.adminDestinations(), 'admin-dest');
   const spaces = useLoad(() => api.adminWorkspaces(), 'admin-ws');
   const [edit, setEdit] = useState<AdminDestinationDto | null>(null);
+  const [act, setAct] = useState<null | { g: AdminDestinationDto; kind: 'reject' | 'unlink' }>(
+    null,
+  );
+  const [run2, busy2, error2] = useAction();
   const [form, setForm] = useState<{
     label: string;
     workspaceId: string;
@@ -836,7 +840,8 @@ export function LineGroups() {
     <Page title="กลุ่ม LINE" back="/owner">
       <Notice tone="info">
         กลุ่มจะปรากฏที่นี่เมื่อมีคนเชิญบอท FLOW เข้ากลุ่ม LINE การเข้ากลุ่มเองไม่ให้สิทธิ์ใด ๆ — ต้องผูกกับกลุ่มใน FLOW ก่อน
-        ผู้ดูแลกลุ่มนั้นจึงส่งแจ้งเตือนเข้าได้ (ยังไม่มีการส่งข้อความจริง)
+        ผู้ดูแลกลุ่มนั้นจึงส่งแจ้งเตือนเข้าได้ · สมาชิกทุกคนในกลุ่ม LINE อ่านข้อความได้ แม้ไม่ใช่สมาชิก FLOW และการปิดบัญชี
+        FLOW ไม่ได้นำคนออกจากกลุ่ม LINE · ไม่มีการส่งข้อความทดสอบไปกลุ่มโดยอัตโนมัติ
       </Notice>
       <Loaded load={load}>
         {(d) =>
@@ -872,6 +877,23 @@ export function LineGroups() {
                       >
                         {g.status === 'PENDING' ? 'ลงทะเบียน' : 'ตั้งค่า'}
                       </Button>
+                      {g.status === 'PENDING' ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setAct({ g, kind: 'reject' })}
+                        >
+                          ปฏิเสธ
+                        </Button>
+                      ) : g.workspaceId ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setAct({ g, kind: 'unlink' })}
+                        >
+                          ยกเลิกการผูก
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                 </li>
@@ -882,6 +904,36 @@ export function LineGroups() {
           )
         }
       </Loaded>
+      <Confirm
+        open={act !== null}
+        title={act?.kind === 'reject' ? 'ปฏิเสธกลุ่ม LINE นี้' : 'ยกเลิกการผูกกลุ่ม LINE'}
+        danger
+        confirmLabel={act?.kind === 'reject' ? 'ปฏิเสธ' : 'ยกเลิกการผูก'}
+        busy={busy2}
+        error={error2 ? errorText(error2) : null}
+        body={
+          <p>
+            {act?.kind === 'reject'
+              ? 'กลุ่มนี้จะไม่ถูกใช้เป็นปลายทางแจ้งเตือน (Sally ยังอยู่ในกลุ่ม LINE จนกว่าจะมีคนนำออก)'
+              : 'แจ้งเตือนที่รอส่งไปกลุ่มนี้จะถูกยกเลิก และสิทธิ์ส่งเพิ่มเติมจะถูกลบ — สมาชิกกลุ่ม LINE ยังอ่านข้อความเก่าได้'}
+          </p>
+        }
+        onClose={() => setAct(null)}
+        onConfirm={async () => {
+          if (!act) return;
+          const ok = await run2(() =>
+            act.kind === 'reject'
+              ? api.rejectDestination(act.g.id)
+              : api.unlinkDestination(act.g.id),
+          );
+          if (ok !== undefined) {
+            setAct(null);
+            toast(act.kind === 'reject' ? 'ปฏิเสธแล้ว' : 'ยกเลิกการผูกแล้ว');
+            load.reload();
+            await reloadMe();
+          }
+        }}
+      />
       <Confirm
         open={edit !== null}
         title="ตั้งค่ากลุ่ม LINE"

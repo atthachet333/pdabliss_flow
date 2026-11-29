@@ -286,6 +286,7 @@ model LineDestination {
   user            User?             @relation("PrivateDestination", fields: [userId], references: [id], onDelete: Cascade)
   grants          DestinationGrant[]
   appointments    AppointmentDestination[]
+  deliveries      NotificationDelivery[]
 
   @@index([status, kind])
   @@index([workspaceId])
@@ -597,4 +598,170 @@ model AuditLog {
   @@index([resourceType, resourceId])
   @@index([workspaceId, createdAt])
   @@map("audit_logs")
+}
+
+// ───────────────────────────── EP03 notification engine ─────────────────────────────
+// Additive only (migration 20261129090000_ep03_notifications). See
+// docs/EP03-NOTIFICATION-ARCHITECTURE.md. No JSON columns; no message payloads are stored.
+
+enum DeliveryStatus {
+  PENDING
+  CLAIMED
+  SENDING
+  RETRY_PENDING
+  ACCEPTED // LINE accepted the push request — not a read receipt
+  FAILED
+  SUPPRESSED
+  CANCELLED
+  EXPIRED
+  QUOTA_BLOCKED
+  DELIVERY_UNCERTAIN
+}
+
+enum OutboundMode {
+  DISABLED
+  DRY_RUN
+  LIVE_TEST
+  PRODUCTION
+}
+
+/// One reminder instant × one LINE destination (the persistent queue). Identity is
+/// SHA-256(appointmentId|destinationId|fireAt): reminder-rule rows are replaced on every edit,
+/// so they are referenced but never part of the identity. appointmentId has no foreign key on
+/// purpose: delivery history must survive the removal of a generated occurrence.
+model NotificationDelivery {
+  id                 String          @id @db.Char(36)
+  dedupeKey          Bytes           @unique @db.Binary(32)
+  appointmentId      String          @db.Char(36)
+  workspaceId        String          @db.Char(36)
+  ruleId             String          @db.Char(36)
+  ruleKind           ReminderKind
+  offsetMinutes      Int?
+  dayOffset          Int?
+  localTime          String?         @db.Char(5)
+  destinationId      String          @db.Char(36)
+  destinationKind    DestinationKind
+  fireAt             DateTime        @db.DateTime(3)
+  /// fireAt + 10 minutes: never delivered later (REMINDER_STALE_AFTER_MS).
+  expiresAt          DateTime        @db.DateTime(3)
+  /// Appointment version when materialized (diagnostics; send-time checks use fresh rows).
+  appointmentVersion Int
+  status             DeliveryStatus  @default(PENDING)
+  attempts           Int             @default(0)
+  nextAttemptAt      DateTime        @db.DateTime(3)
+  leaseOwner         String?         @db.VarChar(64)
+  leaseUntil         DateTime?       @db.DateTime(3)
+  /// X-Line-Retry-Key: generated once, reused for every retry of this delivery.
+  retryKey           String          @db.Char(36)
+  /// A request may have reached LINE without a confirmed outcome.
+  maybeSent          Boolean         @default(false)
+  estimatedCost      Int?
+  reservedCost       Int             @default(0)
+  quotaMonth         String?         @db.Char(7)
+  mode               OutboundMode?
+  liveSession        String?         @db.VarChar(40)
+  templateId         String?         @db.VarChar(24)
+  reasonCode         String?         @db.VarChar(40)
+  httpStatus         Int?
+  providerRequestId  String?         @db.VarChar(64)
+  createdAt          DateTime        @db.DateTime(3)
+  updatedAt          DateTime        @db.DateTime(3)
+  firstAttemptAt     DateTime?       @db.DateTime(3)
+  acceptedAt         DateTime?       @db.DateTime(3)
+  completedAt        DateTime?       @db.DateTime(3)
+  destination        LineDestination @relation(fields: [destinationId], references: [id], onDelete: Restrict)
+
+  @@index([status, nextAttemptAt])
+  @@index([appointmentId])
+  @@index([fireAt])
+  @@index([destinationId, status])
+  @@index([liveSession])
+  @@map("notification_deliveries")
+}
+
+enum ControlState {
+  RUNNING
+  PAUSED
+  EMERGENCY_STOP
+}
+
+/// Persisted delivery control (single row id = "global"), enforced by the worker.
+model NotificationControl {
+  id               String       @id @db.VarChar(16)
+  state            ControlState @default(RUNNING)
+  reason           String?      @db.VarChar(200)
+  changedByUserId  String?      @db.Char(36)
+  changedAt        DateTime?    @db.DateTime(3)
+  /// Appointments (or series) created before this instant are never delivered (EP02 data).
+  quarantineBefore DateTime?    @db.DateTime(3)
+  version          Int          @default(1)
+  updatedAt        DateTime     @db.DateTime(3)
+
+  @@map("notification_control")
+}
+
+/// FLOW's monthly quota ledger (Asia/Bangkok month). Provider values are copied from LINE
+/// reads; reservations and commits are FLOW's own conservative accounting.
+model LineQuotaMonth {
+  month              String    @id @db.Char(7)
+  providerType       String?   @db.VarChar(10)
+  providerLimit      Int?
+  providerUsed       Int?
+  providerReadAt     DateTime? @db.DateTime(3)
+  reserved           Int       @default(0)
+  committedSinceRead Int       @default(0)
+  committedTotal     Int       @default(0)
+  exhaustedAt        DateTime? @db.DateTime(3)
+  updatedAt          DateTime  @db.DateTime(3)
+
+  @@map("line_quota_months")
+}
+
+model WorkerHeartbeat {
+  workerId              String    @id @db.VarChar(64)
+  startedAt             DateTime  @db.DateTime(3)
+  lastBeatAt            DateTime  @db.DateTime(3)
+  stoppedAt             DateTime? @db.DateTime(3)
+  mode                  OutboundMode
+  version               String    @db.VarChar(24)
+  ticks                 Int       @default(0)
+  lastTickAt            DateTime? @db.DateTime(3)
+  lastTickMs            Int?
+  lastReconcileAt       DateTime? @db.DateTime(3)
+  lastProviderSuccessAt DateTime? @db.DateTime(3)
+  lastErrorClass        String?   @db.VarChar(60)
+  liveTestCap           Int?
+  liveTestUntil         DateTime? @db.DateTime(3)
+  liveSession           String?   @db.VarChar(40)
+  allowListSize         Int?
+
+  @@index([lastBeatAt])
+  @@map("worker_heartbeats")
+}
+
+enum FriendshipStatus {
+  FOLLOWING
+  BLOCKED
+  UNKNOWN
+}
+
+/// LINE users identified through signed follow/unfollow webhook events. Never grants access.
+model LineFriend {
+  id                String           @id @db.Char(36)
+  /// LINE user id; utf8mb4_bin (migration SQL). Never returned to clients (masked only).
+  lineUserId        String           @unique @db.VarChar(33)
+  status            FriendshipStatus @default(UNKNOWN)
+  firstFollowAt     DateTime?        @db.DateTime(3)
+  lastFollowAt      DateTime?        @db.DateTime(3)
+  lastUnfollowAt    DateTime?        @db.DateTime(3)
+  /// Provider timestamp of the newest applied event (out-of-order protection).
+  lastEventAt       DateTime         @db.DateTime(3)
+  /// LINE profile display name (not a verified identity).
+  displayName       String?          @db.VarChar(100)
+  profileObservedAt DateTime?        @db.DateTime(3)
+  createdAt         DateTime         @db.DateTime(3)
+  updatedAt         DateTime         @db.DateTime(3)
+
+  @@index([status])
+  @@map("line_friends")
 }

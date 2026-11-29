@@ -22,5 +22,12 @@
   },
   "devDependencies": {
     "prisma": "7.10.1"
+  },
+  "exports": {
+    ".": "./dist/server.js",
+    "./worker-runtime": {
+      "types": "./src/worker-runtime.ts",
+      "default": "./dist/worker-runtime.js"
+    }
   }
 }

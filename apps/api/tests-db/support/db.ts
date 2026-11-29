@@ -18,6 +18,11 @@ import type { Store } from '../../src/store/types.js';
 
 /** Child tables first. Must list every model; checked against information_schema below. */
 const TABLES = [
+  'notification_deliveries',
+  'notification_control',
+  'line_quota_months',
+  'worker_heartbeats',
+  'line_friends',
   'audit_logs',
   'idempotency_records',
   'user_preferences',

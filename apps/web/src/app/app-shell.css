@@ -1316,3 +1316,65 @@ html:has(.form) {
   font-size: var(--fs-xs);
   color: var(--ink-muted);
 }
+
+/* ───────── EP03 Sally Flex preview (renders the exact LINE payload) */
+.sfx {
+  margin: 0;
+  max-width: 360px;
+}
+.sfx-bubble {
+  overflow: hidden;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 0.12),
+    0 6px 18px rgb(11 33 28 / 0.08);
+}
+.sfx-text {
+  margin: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.sfx-img {
+  border-radius: 50%;
+  object-fit: cover;
+}
+.sfx-sep {
+  border: 0;
+  border-top: 1px solid #e5e7e6;
+  margin: 0;
+}
+.sfx-footer {
+  padding: 12px 16px 16px;
+  border-top: 1px solid #eef0ef;
+}
+.sfx-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  border-radius: 8px;
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  text-align: center;
+}
+.sfx-btn--secondary,
+.sfx-btn--link {
+  background: #f0f2f1;
+  color: #0b211c;
+}
+.sfx-alt {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ink-muted, #5b6560);
+  overflow-wrap: anywhere;
+}
+.rem-deliv {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-muted, #5b6560);
+}
+.rem__item .rem-deliv {
+  grid-column: 1 / -1;
+}

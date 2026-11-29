@@ -9,7 +9,11 @@
  *  - all-day: no instants; startDate..endDate are calendar dates (never converted via UTC);
  *  - no business rule depends on the server's, browser's or database's local zone.
  */
+import { reconcileAppointmentDeliveries } from '../notifications/reconcile.js';
 import {
+  buildSallyMessage,
+  selectReminderTemplate,
+  validateSallyMessage,
   type AppointmentDetailDto,
   type AppointmentInput,
   type AppointmentSummaryDto,
@@ -523,6 +527,7 @@ export class AppointmentService {
         now,
       );
       if (!(await tx.updateAppointment(id, version, next))) throw conflictError('VERSION_CONFLICT');
+      await reconcileAppointmentDeliveries(tx, id, now);
       const changed = diffFields(current, next);
       const types = eventTypes(changed);
       for (const type of types)
@@ -584,6 +589,7 @@ export class AppointmentService {
         })),
       });
       if (!ok) throw conflictError('VERSION_CONFLICT');
+      await reconcileAppointmentDeliveries(tx, id, now);
       await tx.appendAppointmentEvent({
         id: newId(),
         appointmentId: id,
@@ -646,6 +652,7 @@ export class AppointmentService {
         reminderRules: rules,
       });
       if (!ok) throw conflictError('VERSION_CONFLICT');
+      await reconcileAppointmentDeliveries(tx, id, now);
       await tx.appendAppointmentEvent({
         id: newId(),
         appointmentId: id,
@@ -820,6 +827,7 @@ export class AppointmentService {
         await this.store.getUsers(destRows.filter((d) => d.userId).map((d) => d.userId as string))
       ).map((u) => [u.id, u.displayName]),
     );
+    const deliveries = await this.store.listDeliveries({ appointmentIds: [id], limit: 100 });
     const reminders: ReminderDto[] = b.reminderRules.map((r, i) => ({
       index: i,
       kind: r.kind,
@@ -830,6 +838,14 @@ export class AppointmentService {
       status: r.status,
       fireAt: r.fireAt?.toISOString() ?? null,
       labelTh: labelFor(r),
+      deliveries: deliveries
+        .filter((d) => r.fireAt && d.fireAt.getTime() === r.fireAt.getTime())
+        .map((d) => ({
+          destinationId: d.destinationId,
+          status: d.status,
+          reason: d.reasonCode,
+          at: (d.acceptedAt ?? d.completedAt)?.toISOString() ?? null,
+        })),
     }));
     const a = b.appointment;
     const deco = await this.decorations([b]);
@@ -892,6 +908,17 @@ export class AppointmentService {
     }));
   }
 
+  private async deliveryActive(): Promise<boolean> {
+    const now = this.clock();
+    const beats = await this.store.listHeartbeats({
+      since: new Date(now.getTime() - 90_000),
+      limit: 5,
+    });
+    if (!beats.some((h) => !h.stoppedAt && h.mode === 'LIVE_TEST')) return false;
+    const control = await this.store.getControl();
+    return !control || control.state === 'RUNNING';
+  }
+
   async today(actor: Actor, timeZone = 'Asia/Bangkok') {
     const now = this.clock();
     const today = toLocalDateString(now, timeZone);
@@ -921,7 +948,12 @@ export class AppointmentService {
       today: todays,
       next,
       upcoming: upcoming.slice(0, 10),
-      reminders: { scheduledNext7Days: scheduledNextWeek, deliveryEnabled: false },
+      reminders: {
+        scheduledNext7Days: scheduledNextWeek,
+        // EP03: true only while a worker is actually running in a sending mode and the owner
+        // has not paused or stopped delivery (a configured-but-stopped worker is not "enabled").
+        deliveryEnabled: await this.deliveryActive(),
+      },
     };
   }
 
@@ -1025,10 +1057,41 @@ export class AppointmentService {
       : 'https://flow.pdabliss.com';
     const detailUri = `${linkBase.replace(/\/$/, '')}/today`;
     const message = toFlexMessage(model, detailUri);
+    // EP03: the exact Sally message the worker would send for this rule and destination.
+    const group = dest?.row.kind === 'GROUP';
+    const template = selectReminderTemplate({
+      kind: input.kind,
+      category: minimal ? 'business' : input.category,
+      ruleKind: rule.kind,
+      offsetMinutes: rule.offsetMinutes,
+      dayOffset: rule.dayOffset,
+      localTime: rule.localTime,
+    });
+    const sally = buildSallyMessage({
+      template,
+      policy: minimal ? 'PRIVACY_SAFE' : 'FULL',
+      kind: input.kind,
+      category: input.category,
+      title: input.title,
+      allDay: timing.allDay,
+      localDate: timing.startDate,
+      start,
+      timeZone: timing.timeZone,
+      location: minimal ? null : input.location,
+      workspaceLabel: null,
+      amount: !minimal && input.kind === 'BILL' ? (input.bill?.amount ?? null) : null,
+      dayOffset: rule.dayOffset,
+      now: rule.fireAt,
+      detailUri: `${linkBase}${!minimal && !group ? '/appointments/preview' : '/today'}`,
+      assetBaseUrl: linkBase,
+    });
     return {
       preview: true as const,
       model,
       message,
+      sally,
+      sallyIssues: validateSallyMessage(sally),
+      template,
       issues: validateFlexMessage(message),
       fireAt: rule.fireAt.toISOString(),
       // RD08: Thai display text; `fireAt` stays the canonical ISO instant.

@@ -7,10 +7,13 @@
  *      constant time. Missing / invalid → 401.
  *   3. Payload shape: { destination: U…, events: [...] } (≤ 100 events) → else 400.
  *   4. destination must equal Sally's bot user ID → else 403.
- *   5. Each event deduplicated by webhookEventId, then recorded as METADATA ONLY.
+ *   5. Each event is deduplicated by webhookEventId AND applied in the same database
+ *      transaction (EP03): a failure rolls both back and the request answers 500, so a LINE
+ *      redelivery is processed instead of being dropped as a duplicate.
  *
  * No replies, pushes or other outbound messages are sent. Group joins are recorded as
- * "pending-registration" and never authorised automatically (registration is EP03).
+ * PENDING and never authorised automatically; follow/unfollow update the friend registry
+ * (a friendship never grants FLOW access).
  * Message text, postback data and display names are not stored. IDs are stored only as
  * keyed hashes in logs/metadata.
  */
@@ -174,11 +177,22 @@ export class WebhookRecorder {
   }
 }
 
-/** EP02: persisted deduplication + group lifecycle (no outbound calls, no message content). */
+/** Metadata of one event — never message text, postback data or display names. */
+export interface WebhookEventInput {
+  eventId: string | null;
+  type: string;
+  sourceType: string;
+  /** Provider timestamp (ms) for out-of-order protection. */
+  timestamp: number | null;
+  userId: string | null;
+  groupId: string | null;
+  redelivery: boolean;
+}
+
+/** EP03: dedupe + effect in one transaction (no outbound calls, no message content). */
 export interface WebhookPersistence {
   /** Returns 'duplicate' when this webhookEventId was already processed (survives restarts). */
-  claim(eventId: string, type: string, sourceType: string): Promise<'new' | 'duplicate'>;
-  onGroupEvent(kind: 'join' | 'leave', groupId: string): Promise<void>;
+  process(e: WebhookEventInput): Promise<'new' | 'duplicate'>;
 }
 
 export interface WebhookDeps {
@@ -244,22 +258,41 @@ export function registerWebhookRoute(app: FastifyInstance, deps: WebhookDeps): v
       let duplicates = 0;
       for (const event of parsed.data.events) {
         const eventId = event.webhookEventId;
-        if (typeof eventId === 'string' && eventId.length > 0 && eventId.length <= 40) {
-          const claimed = await deps.persistence.claim(
-            eventId,
-            event.type.slice(0, 40),
-            (event.source?.type ?? 'unknown').slice(0, 16),
+        const src = event.source;
+        let outcome: 'new' | 'duplicate';
+        try {
+          outcome = await deps.persistence.process({
+            eventId:
+              typeof eventId === 'string' && eventId.length > 0 && eventId.length <= 40
+                ? eventId
+                : null,
+            type: event.type.slice(0, 40),
+            sourceType: (src?.type ?? 'unknown').slice(0, 16),
+            timestamp: typeof event.timestamp === 'number' ? event.timestamp : null,
+            userId:
+              typeof src?.userId === 'string' && /^U[0-9a-f]{32}$/.test(src.userId)
+                ? src.userId
+                : null,
+            groupId:
+              typeof src?.groupId === 'string' && /^C[0-9a-f]{32}$/.test(src.groupId)
+                ? src.groupId
+                : null,
+            redelivery: event.deliveryContext?.isRedelivery ?? false,
+          });
+        } catch {
+          // Nothing of this event was committed; a non-2xx lets LINE redeliver it.
+          request.log.error(
+            { outcome: 'processing-failed', type: event.type.slice(0, 40) },
+            'line.webhook',
           );
-          if (claimed === 'duplicate') {
-            duplicates += 1;
-            deps.recorder.countDuplicate();
-            continue;
-          }
+          return reply.code(500).send(err('WEBHOOK_PROCESSING_FAILED', 'Event processing failed'));
+        }
+        if (outcome === 'duplicate') {
+          duplicates += 1;
+          deps.recorder.countDuplicate();
+          continue;
         }
         const rec = deps.recorder.record(event);
-        const groupId = event.source?.groupId;
-        if ((event.type === 'join' || event.type === 'leave') && typeof groupId === 'string')
-          await deps.persistence.onGroupEvent(event.type, groupId);
         received += 1;
         request.log.info(
           {

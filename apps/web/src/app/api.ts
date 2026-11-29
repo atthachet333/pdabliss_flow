@@ -10,6 +10,9 @@ import type {
   HealthDto,
   MemberColorId,
   NotificationOverviewDto,
+  NotificationControlDto,
+  DeliveryListDto,
+  NotificationPlanDto,
   QuotaDto,
   SeriesScope,
   AppointmentDetailDto,
@@ -82,6 +85,9 @@ export interface AppointmentEventDto {
 }
 
 export interface PreviewDto {
+  /** EP03: the exact LINE Flex message the worker would send (validated server-side). */
+  sally?: unknown;
+  sallyIssues?: string[];
   preview: true;
   model: FlexPreviewModel;
   issues: string[];
@@ -360,6 +366,24 @@ export class FlowApp {
     this.c.request<FriendsDto>(`/admin/friends${qs({ ...p, limit: 50 })}`);
   health = () => this.c.request<HealthDto>('/admin/health');
   notificationOverview = () => this.c.request<NotificationOverviewDto>('/admin/notifications');
+  notificationControl = (body: {
+    action: 'pause' | 'resume' | 'emergency-stop';
+    reason: string;
+    reviewed?: boolean;
+    expectedVersion?: number;
+  }) =>
+    this.c.request<NotificationControlDto>('/admin/notifications/control', {
+      method: 'POST',
+      body,
+    });
+  deliveries = (p: { status?: string; from?: string; to?: string; offset?: number } = {}) =>
+    this.c.request<DeliveryListDto>(`/admin/notifications/deliveries${qs({ ...p, limit: 50 })}`);
+  notificationPlan = (hours = 24) =>
+    this.c.request<NotificationPlanDto>(`/admin/notifications/plan${qs({ hours })}`);
+  rejectDestination = (id: string) =>
+    this.c.request(`/admin/destinations/${enc(id)}/reject`, { method: 'POST', body: {} });
+  unlinkDestination = (id: string) =>
+    this.c.request(`/admin/destinations/${enc(id)}/unlink`, { method: 'POST', body: {} });
   adminWorkspace = (id: string) =>
     this.c.request<AdminWorkspaceDetailDto>(`/admin/workspaces/${enc(id)}`);
   reactivateUser = (id: string, assignments: { workspaceId: string; role: Role }[]) =>

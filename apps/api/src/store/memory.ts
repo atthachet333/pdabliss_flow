@@ -18,6 +18,16 @@ import {
   type LineIdentityRow,
   type MemberRow,
   type PreferenceRow,
+  type ControlRow,
+  type DeliveryPatch,
+  type DeliveryQuery,
+  type DeliveryRow,
+  type DeliveryStatus,
+  type DueReminderRow,
+  type FriendshipStatus,
+  type HeartbeatRow,
+  type LineFriendRow,
+  type QuotaMonthRow,
   type ReminderActivityRow,
   type ReminderStatus,
   type SeriesRow,
@@ -53,6 +63,11 @@ interface State {
   prefs: Map<string, PreferenceRow>;
   audit: AuditRow[];
   series: Map<string, SeriesRow>;
+  deliveries: Map<string, DeliveryRow>;
+  control: ControlRow | null;
+  quota: Map<string, QuotaMonthRow>;
+  heartbeats: Map<string, HeartbeatRow>;
+  friends: Map<string, LineFriendRow>;
 }
 
 function emptyState(): State {
@@ -77,6 +92,11 @@ function emptyState(): State {
     prefs: new Map(),
     audit: [],
     series: new Map(),
+    deliveries: new Map(),
+    control: null,
+    quota: new Map(),
+    heartbeats: new Map(),
+    friends: new Map(),
   };
 }
 
@@ -846,5 +866,232 @@ export class MemoryStore implements Store {
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(q.offset ?? 0, (q.offset ?? 0) + q.limit)
       .map(clone);
+  }
+
+  // ───────── EP03 notification engine
+  private matchDelivery(d: DeliveryRow, q: Omit<DeliveryQuery, 'limit'> & { dueBefore?: Date }) {
+    if (q.statuses && !q.statuses.includes(d.status)) return false;
+    if (q.fireFrom && d.fireAt < q.fireFrom) return false;
+    if (q.fireTo && d.fireAt > q.fireTo) return false;
+    if (q.appointmentIds && !q.appointmentIds.includes(d.appointmentId)) return false;
+    if (q.destinationIds && !q.destinationIds.includes(d.destinationId)) return false;
+    if (q.liveSession !== undefined && d.liveSession !== q.liveSession) return false;
+    if (q.dueBefore && d.nextAttemptAt > q.dueBefore) return false;
+    return true;
+  }
+  async listDueReminders(q: {
+    fireFrom: Date;
+    fireTo: Date;
+    after?: { fireAt: Date; id: string };
+    limit: number;
+  }): Promise<DueReminderRow[]> {
+    const after = q.after;
+    return [...this.s.rules.values()]
+      .filter(
+        (r) =>
+          r.status === 'SCHEDULED' && r.fireAt && r.fireAt >= q.fireFrom && r.fireAt <= q.fireTo,
+      )
+      .filter(
+        (r) =>
+          !after ||
+          (r.fireAt as Date).getTime() > after.fireAt.getTime() ||
+          ((r.fireAt as Date).getTime() === after.fireAt.getTime() && r.id > after.id),
+      )
+      .sort(
+        (a, b) =>
+          (a.fireAt as Date).getTime() - (b.fireAt as Date).getTime() || a.id.localeCompare(b.id),
+      )
+      .slice(0, q.limit)
+      .flatMap((r) => {
+        const a = this.s.appointments.get(r.appointmentId);
+        if (!a) return [];
+        return [
+          {
+            rule: clone(r),
+            appointment: withAppointmentDefaults(clone(a)),
+            destinations: [...this.s.apptDest.values()]
+              .filter((d) => d.appointmentId === a.id)
+              .map(clone),
+          },
+        ];
+      });
+  }
+  async insertDeliveries(rows: DeliveryRow[]) {
+    const keys = new Set([...this.s.deliveries.values()].map((d) => hex(d.dedupeKey)));
+    let n = 0;
+    for (const r of rows) {
+      const k = hex(r.dedupeKey);
+      if (keys.has(k) || this.s.deliveries.has(r.id)) continue;
+      keys.add(k);
+      this.s.deliveries.set(r.id, clone(r));
+      n += 1;
+    }
+    return n;
+  }
+  async getDelivery(id: string) {
+    const d = this.s.deliveries.get(id);
+    return d ? clone(d) : null;
+  }
+  async listDeliveries(q: DeliveryQuery) {
+    const dir = q.order === 'desc' ? -1 : 1;
+    return [...this.s.deliveries.values()]
+      .filter((d) => this.matchDelivery(d, q))
+      .sort((a, b) => dir * (a.fireAt.getTime() - b.fireAt.getTime()) || a.id.localeCompare(b.id))
+      .slice(q.offset ?? 0, (q.offset ?? 0) + q.limit)
+      .map(clone);
+  }
+  async countDeliveries(
+    q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
+  ) {
+    const out: Partial<Record<DeliveryStatus, number>> = {};
+    for (const d of this.s.deliveries.values())
+      if (this.matchDelivery(d, q)) out[d.status] = (out[d.status] ?? 0) + 1;
+    return out;
+  }
+  async oldestDue(now: Date) {
+    let min: Date | null = null;
+    for (const d of this.s.deliveries.values())
+      if ((d.status === 'PENDING' || d.status === 'RETRY_PENDING') && d.nextAttemptAt <= now)
+        if (!min || d.nextAttemptAt < min) min = d.nextAttemptAt;
+    return min ? new Date(min) : null;
+  }
+  async claimDeliveries(q: { now: Date; limit: number; workerId: string; leaseUntil: Date }) {
+    // Synchronous between read and write: atomic in a single-threaded event loop.
+    const due = [...this.s.deliveries.values()]
+      .filter(
+        (d) => (d.status === 'PENDING' || d.status === 'RETRY_PENDING') && d.nextAttemptAt <= q.now,
+      )
+      .sort(
+        (a, b) => a.nextAttemptAt.getTime() - b.nextAttemptAt.getTime() || a.id.localeCompare(b.id),
+      )
+      .slice(0, q.limit);
+    for (const d of due) {
+      d.status = 'CLAIMED';
+      d.leaseOwner = q.workerId;
+      d.leaseUntil = new Date(q.leaseUntil);
+      d.updatedAt = new Date(q.now);
+    }
+    return due.map(clone);
+  }
+  async updateDelivery(
+    id: string,
+    expect: { statuses: DeliveryStatus[]; leaseOwner?: string | null },
+    patch: DeliveryPatch,
+  ) {
+    const d = this.s.deliveries.get(id);
+    if (!d || !expect.statuses.includes(d.status)) return null;
+    if (expect.leaseOwner !== undefined && d.leaseOwner !== expect.leaseOwner) return null;
+    Object.assign(d, clone(patch));
+    return clone(d);
+  }
+  async sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[]) {
+    let n = 0;
+    for (const d of this.s.deliveries.values())
+      if (d.liveSession === liveSession && statuses.includes(d.status)) n += d.estimatedCost ?? 0;
+    return n;
+  }
+  async sumDeliveryCost(q: { statuses: DeliveryStatus[]; since: Date }) {
+    let jobs = 0;
+    let cost = 0;
+    for (const d of this.s.deliveries.values())
+      if (q.statuses.includes(d.status) && (d.completedAt ?? d.updatedAt) >= q.since) {
+        jobs += 1;
+        cost += d.estimatedCost ?? 0;
+      }
+    return { jobs, cost };
+  }
+  async lastAcceptedAt() {
+    let max: Date | null = null;
+    for (const d of this.s.deliveries.values())
+      if (d.acceptedAt && (!max || d.acceptedAt > max)) max = d.acceptedAt;
+    return max ? new Date(max) : null;
+  }
+  async getControl() {
+    return this.s.control ? clone(this.s.control) : null;
+  }
+  async ensureControl(row: ControlRow) {
+    if (!this.s.control) this.s.control = clone(row);
+    return clone(this.s.control);
+  }
+  async updateControl(expectedVersion: number, patch: Partial<Omit<ControlRow, 'id' | 'version'>>) {
+    const c = this.s.control;
+    if (!c || c.version !== expectedVersion) return null;
+    Object.assign(c, clone(patch), { version: c.version + 1 });
+    return clone(c);
+  }
+  async lockQuotaMonth(month: string, now: Date) {
+    let r = this.s.quota.get(month);
+    if (!r) {
+      r = {
+        month,
+        providerType: null,
+        providerLimit: null,
+        providerUsed: null,
+        providerReadAt: null,
+        reserved: 0,
+        committedSinceRead: 0,
+        committedTotal: 0,
+        exhaustedAt: null,
+        updatedAt: now,
+      };
+      this.s.quota.set(month, r);
+    }
+    return clone(r);
+  }
+  async getQuotaMonth(month: string) {
+    const r = this.s.quota.get(month);
+    return r ? clone(r) : null;
+  }
+  async updateQuotaMonth(month: string, patch: Partial<Omit<QuotaMonthRow, 'month'>>) {
+    const r = this.s.quota.get(month);
+    if (r) Object.assign(r, clone(patch));
+  }
+  async upsertHeartbeat(row: HeartbeatRow) {
+    this.s.heartbeats.set(row.workerId, clone(row));
+  }
+  async listHeartbeats(q: { since: Date; limit: number }) {
+    return [...this.s.heartbeats.values()]
+      .filter((h) => h.lastBeatAt >= q.since)
+      .sort((a, b) => b.lastBeatAt.getTime() - a.lastBeatAt.getTime())
+      .slice(0, q.limit)
+      .map(clone);
+  }
+  async getLineFriend(lineUserId: string) {
+    const f = this.s.friends.get(lineUserId);
+    return f ? clone(f) : null;
+  }
+  async upsertLineFriend(row: LineFriendRow) {
+    const existing = this.s.friends.get(row.lineUserId);
+    this.s.friends.set(row.lineUserId, clone({ ...row, id: existing?.id ?? row.id }));
+  }
+  async listLineFriends(q: {
+    lineUserIds?: string[];
+    statuses?: FriendshipStatus[];
+    limit: number;
+    offset?: number;
+  }) {
+    return [...this.s.friends.values()]
+      .filter(
+        (f) =>
+          (!q.lineUserIds || q.lineUserIds.includes(f.lineUserId)) &&
+          (!q.statuses || q.statuses.includes(f.status)),
+      )
+      .sort((a, b) => b.lastEventAt.getTime() - a.lastEventAt.getTime() || a.id.localeCompare(b.id))
+      .slice(q.offset ?? 0, (q.offset ?? 0) + q.limit)
+      .map(clone);
+  }
+  async countLineFriends() {
+    const out: Partial<Record<FriendshipStatus, number>> = {};
+    for (const f of this.s.friends.values()) out[f.status] = (out[f.status] ?? 0) + 1;
+    return out;
+  }
+  async webhookStats(since: Date) {
+    let last: Date | null = null;
+    let count = 0;
+    for (const w of this.s.webhook.values()) {
+      if (!last || w.receivedAt > last) last = w.receivedAt;
+      if (w.receivedAt >= since) count += 1;
+    }
+    return { lastEventAt: last ? new Date(last) : null, count };
   }
 }

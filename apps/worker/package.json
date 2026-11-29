@@ -10,6 +10,7 @@
     "test": "tsx --test \"tests/**/*.test.ts\""
   },
   "dependencies": {
+    "@flow/api": "*",
     "@flow/shared": "*"
   }
 }
