@@ -20,8 +20,9 @@ _Closed 2026-11-29 (Asia/Bangkok), condominium workstation DESKTOP-SBHSUSC._
    rich menu uploaded (inactive); session shut down ([acceptance](EP03-FINAL-ACCEPTANCE.md)).
 6. Consolidated [EP04 handover](EP04-HANDOVER.md).
 
-## Owner actions outstanding
+## Closure state
 
-- In LINE Developers: set the LIFF Endpoint URL back to `https://flow.pdabliss.com/` and turn
-  **Use webhook OFF**; then confirm (not yet confirmed).
-- Authorize EP04 when ready.
+- LINE console restored — **owner-confirmed**: LIFF Endpoint `https://flow.pdabliss.com/`, Use
+  webhook OFF (also verified via API), LINE Login channel Developing, rich menu inactive.
+- LINE usage 1 / 300; delivery control EMERGENCY_STOP; no FLOW process, listener or tunnel.
+- Outstanding: EP04 authorization (owner). Nothing else is pending for EP03.

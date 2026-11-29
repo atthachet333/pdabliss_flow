@@ -67,14 +67,19 @@ links (today, appointments/new, calendar, groups, history, settings); stored ima
 `459a9423…f6ee` identical to the uploaded candidate. **Not default** (default rich menu: none).
 Visual approval of the candidate artwork and activation remain **pending**.
 
-## 4. LINE console restoration (owner action — not yet confirmed)
+## 4. LINE console restoration — owner-confirmed (29 Nov 2026, after 21:16)
 
-| Setting            | Required state                                  | Status                         |
-| ------------------ | ----------------------------------------------- | ------------------------------ |
-| LIFF Endpoint URL  | `https://flow.pdabliss.com/`                    | **pending owner confirmation** |
-| Use webhook        | OFF (API still reports `active: true` at 21:16) | **pending owner confirmation** |
-| Rich menu          | uploaded, not default                           | verified via API               |
-| LINE Login channel | stays _Developing_                              | unchanged                      |
+| Setting            | State                        | Evidence                                                                |
+| ------------------ | ---------------------------- | ----------------------------------------------------------------------- |
+| LIFF Endpoint URL  | `https://flow.pdabliss.com/` | **owner-confirmed** (not readable through the Messaging API)            |
+| Use webhook        | OFF                          | **owner-confirmed** and verified: LINE API reports `active: false`      |
+| Rich menu          | uploaded, not default        | owner-confirmed and verified: one menu, default rich menu none (404)    |
+| LINE Login channel | stays _Developing_           | **owner-confirmed** (not published; no tester or developer roles added) |
+
+Final state check after confirmation (read-only): LINE usage **1 / 300**; delivery control
+**EMERGENCY_STOP**; deliveries in the dev database: 1 (ACCEPTED); no worker heartbeat in the
+last 90 s; no listener on 6767–6769, no cloudflared, no FLOW node process; MariaDB running.
+Outbound delivery stays disabled (no worker running; default mode DISABLED).
 
 ## 5. Carried forward (not verified on real LINE)
 

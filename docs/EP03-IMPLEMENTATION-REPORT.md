@@ -19,7 +19,7 @@ CHECKPOINT.** Not production-ready; EP04 and EP05 require separate owner authori
 - Findings recorded for EP04/EP05: workstation clock **+30.1 s** and not NTP-synchronized
   (reminders fired ~30 s early); Phase A cleanup timestamps stored +7 h (script fixed).
 - Rich menu uploaded and verified, **not default**. Session shut down; LINE console
-  restoration (LIFF endpoint, Use webhook OFF) awaits owner confirmation.
+  restoration (LIFF endpoint, Use webhook OFF, Login channel Developing) owner-confirmed.
 - Consolidated backlog: [EP04 handover](EP04-HANDOVER.md).
 
 ## Summary

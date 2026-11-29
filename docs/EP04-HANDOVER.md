@@ -53,6 +53,7 @@ Security or reliability items must never be reclassified into section B.
 - Code: EP03 checkpoint on `main` (see [quality gates](EP03-QUALITY-GATES.md)).
 - Development database: EP02 synthetic data quarantined; one EP03 test appointment (cancelled,
   delivery evidence kept); delivery control in **EMERGENCY_STOP**; LINE usage 1/300.
-- LINE console: rich menu uploaded, not default; LIFF endpoint and Use webhook restoration
-  **pending owner confirmation** ([acceptance §4](EP03-FINAL-ACCEPTANCE.md)).
+- LINE console (owner-confirmed 29 Nov): LIFF endpoint `https://flow.pdabliss.com/`, Use
+  webhook OFF (API-verified), Login channel Developing, rich menu uploaded but not default
+  ([acceptance §4](EP03-FINAL-ACCEPTANCE.md)). Outbound delivery disabled; no worker running.
 - Known data defect (dev only, documented): Phase A cleanup timestamps stored +7 h; script fixed.
