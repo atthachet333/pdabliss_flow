@@ -9,7 +9,8 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { OutboundMode } from '@flow/shared';
 import { loadSecretFile, mergeEnv } from './config/secret-file.js';
-import { DB_NAMES } from './db/guard.js';
+import { DeploymentPolicyError } from './deployment/policy.js';
+import { openRuntimeStore, RuntimeStartError } from './deployment/runtime.js';
 import { loadActor } from './http/context.js';
 import { createLineMessagingReader } from './line/messaging.js';
 import { createLinePushClient } from './line/outbound.js';
@@ -23,7 +24,6 @@ import {
   NotificationEngine,
   type TickResult,
 } from './notifications/engine.js';
-import { createPrismaClient, PrismaStore } from './store/prisma.js';
 import type { HeartbeatRow, Store } from './store/types.js';
 
 export const WORKER_VERSION = '0.4.0';
@@ -48,10 +48,32 @@ export interface WorkerRuntime {
   close(): Promise<void>;
 }
 
+/** Secret file location actually loaded by loadWorkerEnv (null = none found). */
+let loadedSecretFile: string | null = null;
+
 /** Loads the external secret file + process env (process env wins), never echoing values. */
 export function loadWorkerEnv(): Record<string, string | undefined> {
   const secrets = loadSecretFile({ projectRoot: PROJECT_ROOT });
+  loadedSecretFile = secrets.file;
   return mergeEnv(secrets.values, process.env, secrets.dir);
+}
+
+/**
+ * EP05 production activation check for a bounded LIVE_TEST canary: every approved destination
+ * must exist in THIS database, be ACTIVE and be a private chat. Development allow-lists name
+ * destinations that do not exist here and are refused. Group destinations are never accepted.
+ */
+export async function assertCanaryDestinations(
+  store: Store,
+  allowList: ReadonlySet<string>,
+): Promise<void> {
+  for (const id of allowList) {
+    const d = await store.getDestination(id);
+    if (!d) throw new Error('an approved canary destination does not exist in this database');
+    if (d.kind !== 'PRIVATE_USER')
+      throw new Error('group destinations are never accepted for a production canary');
+    if (d.status !== 'ACTIVE') throw new Error('an approved canary destination is not ACTIVE');
+  }
 }
 
 export async function createWorkerRuntime(
@@ -65,16 +87,28 @@ export async function createWorkerRuntime(
   const token = env.LINE_CHANNEL_ACCESS_TOKEN ?? null;
   if (settings.mode === 'LIVE_TEST' && (!token || !settings.liveTest))
     throw new Error('LIVE_TEST requires a LINE channel token and approved settings');
-  const purpose =
-    env.NODE_ENV === 'test' && env.FLOW_DB_PURPOSE === 'test' ? 'test' : 'dev-runtime';
-  const store = new PrismaStore(createPrismaClient(env.DATABASE_URL, purpose));
+  let opened;
   try {
-    await store.verifyConnection(purpose === 'test' ? DB_NAMES.test : DB_NAMES.dev);
+    opened = await openRuntimeStore({
+      env,
+      processEnv: process.env,
+      secretFile: loadedSecretFile,
+      requireControl: true,
+    });
   } catch (e) {
-    await store.close().catch(() => undefined);
-    throw new Error(
-      `database check failed (${e instanceof Error && e.message.startsWith('Connected') ? e.message : 'connection refused or not ready'})`,
-    );
+    if (e instanceof RuntimeStartError || e instanceof DeploymentPolicyError)
+      throw new Error(e.message);
+    throw new Error('database target refused');
+  }
+  if (!opened) throw new Error('DATABASE_URL is not configured');
+  const store = opened.store;
+  if (opened.target.kind === 'deployment' && settings.mode === 'LIVE_TEST' && settings.liveTest) {
+    try {
+      await assertCanaryDestinations(store, settings.liveTest.allowList);
+    } catch (e) {
+      await store.close().catch(() => undefined);
+      throw new Error(`production canary refused: ${e instanceof Error ? e.message : 'invalid'}`);
+    }
   }
   const dispatchClock = new DispatchClock();
   const reader =

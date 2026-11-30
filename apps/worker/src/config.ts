@@ -12,6 +12,12 @@
  *   FLOW_LIVE_TEST_DESTINATIONS  1–5 FLOW destination UUIDs (never LINE ids)
  *   FLOW_LIVE_TEST_CAP        1 … 20 estimated billable recipients (default 5)
  *   FLOW_LIVE_TEST_UNTIL      ISO instant, in the future and at most 12 h ahead
+ *
+ * EP05 deployment targets (FLOW_DEPLOYMENT=production|rehearsal): PRODUCTION stays refused
+ * (no unrestricted sending); DRY_RUN is refused on production; a LIVE_TEST canary requires
+ * FLOW_LIVE_TEST_APPROVED=owner-approved:<target>:<session>, at most 2 private destinations,
+ * cap ≤ 3 (default 1) and a window ≤ 2 h. The runtime additionally verifies that each
+ * destination exists in the deployment database, is ACTIVE and is a private chat.
  */
 import {
   LIVE_TEST_DEFAULT_CAP,
@@ -43,6 +49,11 @@ export class WorkerConfigError extends Error {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** EP05 bounded canary limits on a deployment target (production or rehearsal). */
+export const DEPLOYMENT_CANARY_MAX_DESTINATIONS = 2;
+export const DEPLOYMENT_CANARY_MAX_CAP = 3;
+export const DEPLOYMENT_CANARY_MAX_WINDOW_MS = 2 * 3_600_000;
+
 function int(
   v: string | undefined,
   def: number,
@@ -72,7 +83,7 @@ export function parseWorkerConfig(
   if (!mode) problems.push('FLOW_OUTBOUND_MODE: must be DISABLED, DRY_RUN or LIVE_TEST');
   if (mode === 'PRODUCTION')
     problems.push(
-      'FLOW_OUTBOUND_MODE: PRODUCTION sending is not enabled in EP03 (EP05 release gate)',
+      'FLOW_OUTBOUND_MODE: unrestricted PRODUCTION sending is not enabled (use DISABLED, or an owner-approved bounded LIVE_TEST canary)',
     );
   const pollMs = int(
     env.FLOW_WORKER_POLL_MS,
@@ -93,33 +104,58 @@ export function parseWorkerConfig(
       problems.push('FLOW_FLEX_ASSET_BASE_URL: is not a valid URL');
     }
   }
+  // EP05 deployment activation policy (FLOW_DEPLOYMENT is validated again by the runtime guard).
+  const deployment =
+    env.FLOW_DEPLOYMENT === 'production' || env.FLOW_DEPLOYMENT === 'rehearsal'
+      ? env.FLOW_DEPLOYMENT
+      : null;
+  if (env.FLOW_DEPLOYMENT && !deployment)
+    problems.push('FLOW_DEPLOYMENT: must be production or rehearsal');
+  if (deployment === 'production' && mode === 'DRY_RUN')
+    problems.push(
+      'FLOW_OUTBOUND_MODE: DRY_RUN is refused on the production target (it would consume real reminders)',
+    );
   let liveTest: WorkerConfig['liveTest'] = null;
   if (mode === 'LIVE_TEST') {
-    if (env.FLOW_LIVE_TEST_APPROVED !== 'owner-approved')
-      problems.push('FLOW_LIVE_TEST_APPROVED: explicit owner approval is required for LIVE_TEST');
     const session = env.FLOW_LIVE_TEST_SESSION ?? '';
+    // A development approval ("owner-approved") never authorizes a deployment canary: the
+    // deployment approval names the target and the exact session.
+    const approval = deployment ? `owner-approved:${deployment}:${session}` : 'owner-approved';
+    if (env.FLOW_LIVE_TEST_APPROVED !== approval)
+      problems.push(
+        deployment
+          ? 'FLOW_LIVE_TEST_APPROVED: a deployment canary needs its own target- and session-bound owner approval'
+          : 'FLOW_LIVE_TEST_APPROVED: explicit owner approval is required for LIVE_TEST',
+      );
     if (!/^[a-z0-9-]{3,40}$/.test(session))
       problems.push('FLOW_LIVE_TEST_SESSION: required, [a-z0-9-]{3,40}');
     const ids = (env.FLOW_LIVE_TEST_DESTINATIONS ?? '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
-    if (ids.length < 1 || ids.length > 5 || ids.some((x) => !UUID.test(x)))
-      problems.push('FLOW_LIVE_TEST_DESTINATIONS: 1–5 FLOW destination ids are required');
+    const maxDestinations = deployment ? DEPLOYMENT_CANARY_MAX_DESTINATIONS : 5;
+    if (ids.length < 1 || ids.length > maxDestinations || ids.some((x) => !UUID.test(x)))
+      problems.push(
+        `FLOW_LIVE_TEST_DESTINATIONS: 1–${maxDestinations} FLOW destination ids are required`,
+      );
+    const maxCap = deployment ? DEPLOYMENT_CANARY_MAX_CAP : LIVE_TEST_MAX_CAP;
     const cap = int(
       env.FLOW_LIVE_TEST_CAP,
-      LIVE_TEST_DEFAULT_CAP,
+      deployment ? 1 : LIVE_TEST_DEFAULT_CAP,
       1,
-      LIVE_TEST_MAX_CAP,
+      maxCap,
       'FLOW_LIVE_TEST_CAP',
       problems,
     );
+    const maxWindow = deployment ? DEPLOYMENT_CANARY_MAX_WINDOW_MS : LIVE_TEST_MAX_WINDOW_MS;
     const until = new Date(env.FLOW_LIVE_TEST_UNTIL ?? '');
     if (Number.isNaN(until.getTime())) problems.push('FLOW_LIVE_TEST_UNTIL: required ISO instant');
     else if (until.getTime() <= now.getTime())
       problems.push('FLOW_LIVE_TEST_UNTIL: must be in the future');
-    else if (until.getTime() - now.getTime() > LIVE_TEST_MAX_WINDOW_MS)
-      problems.push('FLOW_LIVE_TEST_UNTIL: the test window may be at most 12 hours');
+    else if (until.getTime() - now.getTime() > maxWindow)
+      problems.push(
+        `FLOW_LIVE_TEST_UNTIL: the test window may be at most ${maxWindow / 3_600_000} hours`,
+      );
     liveTest = { session, cap, until, allowList: new Set(ids) };
   }
   if (problems.length) throw new WorkerConfigError(problems);

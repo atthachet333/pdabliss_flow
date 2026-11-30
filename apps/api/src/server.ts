@@ -2,20 +2,23 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.js';
 import { loadSecretFile, mergeEnv, SecretFileError } from './config/secret-file.js';
-import { DB_NAMES, DbGuardError, describeTarget, parseDatabaseUrl } from './db/guard.js';
+import { DbGuardError } from './db/guard.js';
+import { DeploymentPolicyError } from './deployment/policy.js';
+import { openRuntimeStore, RuntimeStartError } from './deployment/runtime.js';
 import { EnvError, isAuthConfigured, isWebhookConfigured, loadEnv, type AppEnv } from './env.js';
 import { HOUSEKEEPING_INTERVAL_MS, runHousekeeping } from './store/housekeeping.js';
-import { createPrismaClient, PrismaStore } from './store/prisma.js';
 import type { Store } from './store/types.js';
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+const LOOPBACK_BIND = new Set(['127.0.0.1', '::1', 'localhost']);
 
 async function main() {
   let env: AppEnv;
   let secretFileUsed = false;
   let store: Store | null = null;
+  let deployment: string | null = null;
   let databaseTarget = 'not configured (auth and application routes answer 503)';
   try {
     // Real credentials come from the external secret file (never from the project folder).
@@ -23,30 +26,44 @@ async function main() {
     secretFileUsed = secrets.file !== null;
     const merged = mergeEnv(secrets.values, process.env, secrets.dir);
     env = loadEnv(merged);
-    // EP02: the runtime database must be pdabliss_flow_dev on this computer (guarded);
-    // a wrong or production target refuses to start instead of silently connecting.
-    if (merged.DATABASE_URL) {
-      // NODE_ENV=test + FLOW_DB_PURPOSE=test lets the smoke harness run the API on the TEST
-      // database; every other combination is pinned to the development database.
-      const purpose =
-        merged.NODE_ENV === 'test' && merged.FLOW_DB_PURPOSE === 'test' ? 'test' : 'dev-runtime';
-      const prismaStore = new PrismaStore(createPrismaClient(merged.DATABASE_URL, purpose));
-      databaseTarget = describeTarget(parseDatabaseUrl(merged.DATABASE_URL));
-      // Fail closed: an unreachable or unexpected database stops start-up. There is no
-      // in-memory fallback in the server — MemoryStore exists only inside automated tests.
-      try {
-        await prismaStore.verifyConnection(purpose === 'test' ? DB_NAMES.test : DB_NAMES.dev);
-      } catch (e) {
-        await prismaStore.close().catch(() => undefined);
-        console.error(
-          `FLOW API not started: database check failed for ${databaseTarget} (${e instanceof Error && e.message.startsWith('Connected') ? e.message : 'connection refused or not ready'}). Start MariaDB or run scripts/ep02-db-setup.ps1.`,
-        );
+    // Development/test: pdabliss_flow_dev (or _test under NODE_ENV=test + FLOW_DB_PURPOSE=test).
+    // NODE_ENV=production: only an explicit, host-bound deployment target (EP05) — never dev.
+    // Fail closed: an unreachable or unexpected database stops start-up. There is no in-memory
+    // fallback in the server — MemoryStore exists only inside automated tests.
+    let opened;
+    try {
+      opened = await openRuntimeStore({
+        env: merged,
+        processEnv: process.env,
+        secretFile: secrets.file,
+        requireControl: true,
+      });
+    } catch (e) {
+      if (e instanceof RuntimeStartError) {
+        console.error(`FLOW API not started: ${e.message}.`);
         process.exit(1);
       }
-      store = prismaStore;
+      throw e;
+    }
+    if (opened) {
+      store = opened.store;
+      databaseTarget = opened.description;
+      deployment = opened.target.kind === 'deployment' ? opened.target.policy.target : null;
+      if (deployment && !LOOPBACK_BIND.has(env.host)) {
+        console.error(
+          'FLOW API not started: a deployment API must bind to loopback (API_HOST=127.0.0.1).',
+        );
+        await store.close().catch(() => undefined);
+        process.exit(1);
+      }
     }
   } catch (err) {
-    if (err instanceof EnvError || err instanceof SecretFileError || err instanceof DbGuardError) {
+    if (
+      err instanceof EnvError ||
+      err instanceof SecretFileError ||
+      err instanceof DbGuardError ||
+      err instanceof DeploymentPolicyError
+    ) {
       console.error(err.message);
       process.exit(1);
     }
@@ -65,6 +82,8 @@ async function main() {
         : 'not configured (webhook answers 503)',
       messagingRead: env.integration?.line.channelAccessToken ? 'configured' : 'not configured',
       database: databaseTarget,
+      deployment: deployment ?? 'none (development/test)',
+      release: process.env.FLOW_RELEASE_ID ?? 'unidentified',
       outboundMessaging: 'handled by the notification worker',
     },
     'FLOW API integration status',

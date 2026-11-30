@@ -17,6 +17,12 @@ import {
   type Session as PSession,
 } from '../generated/prisma/client.js';
 import { type DbPurpose, assertDatabaseTarget } from '../db/guard.js';
+import {
+  assertDeploymentTarget,
+  checkConnectionFacts,
+  type DeploymentPolicy,
+  IDENTITY_SQL,
+} from '../deployment/policy.js';
 import { assertFailClosedWhere } from './fail-closed.js';
 import {
   type AccessRequestRow,
@@ -210,8 +216,18 @@ const mapAudit = (a: PAuditLog): AuditRow => ({
   metadata: (a.metadata as Record<string, unknown> | null) ?? null,
 });
 
-export function createPrismaClient(url: string | undefined, purpose: DbPurpose): PrismaClient {
-  const t = assertDatabaseTarget(url, purpose);
+/**
+ * `purpose` is a development/test purpose (db/guard.ts) or, in EP05, a resolved deployment
+ * policy (deployment/policy.ts). The two paths never accept each other's databases.
+ */
+export function createPrismaClient(
+  url: string | undefined,
+  purpose: DbPurpose | DeploymentPolicy,
+): PrismaClient {
+  const t =
+    typeof purpose === 'string'
+      ? assertDatabaseTarget(url, purpose)
+      : assertDeploymentTarget(url, purpose);
   const adapter = new PrismaMariaDb({
     host: t.host === 'localhost' ? '127.0.0.1' : t.host,
     port: t.port,
@@ -277,6 +293,44 @@ export class PrismaStore implements Store {
     if (row?.db !== expectedDatabase)
       throw new Error(`Connected database is not ${expectedDatabase}`);
     if (row.tz !== '+00:00') throw new Error('Database session time zone is not UTC');
+  }
+
+  /**
+   * EP05 deployment start-up check: database, account, server host, UTC session, foreign keys
+   * and the account's real grants. Messages start with "Connected" and never contain secrets
+   * (SHOW GRANTS output may contain a password hash; it is inspected, never printed).
+   */
+  async verifyDeploymentIdentity(policy: DeploymentPolicy): Promise<void> {
+    const [row] = await this.root.$queryRawUnsafe<
+      {
+        db: string | null;
+        cu: string | null;
+        tz: string | null;
+        fk: number | bigint | null;
+        host: string | null;
+        version: string | null;
+      }[]
+    >(IDENTITY_SQL);
+    const grants = await this.root.$queryRawUnsafe<Record<string, string>[]>('SHOW GRANTS');
+    const problems = checkConnectionFacts(
+      {
+        database: row?.db ?? null,
+        currentUser: row?.cu ?? null,
+        timeZone: row?.tz ?? null,
+        foreignKeyChecks: row?.fk === null || row?.fk === undefined ? null : Number(row.fk),
+        serverHostname: row?.host ?? null,
+        version: row?.version ?? null,
+        grants: grants.map((g) => String(Object.values(g)[0] ?? '')),
+      },
+      policy,
+    );
+    if (problems.length)
+      throw new Error(`Connected ${policy.target} database refused: ${problems.join('; ')}`);
+  }
+
+  /** EP05: production never creates the persistent control row implicitly (it would be RUNNING). */
+  async hasControlRow(): Promise<boolean> {
+    return (await this.getControl()) !== null;
   }
 
   async close(): Promise<void> {

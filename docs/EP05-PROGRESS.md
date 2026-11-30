@@ -1,0 +1,103 @@
+# EP05 — Deployment journal (resumable)
+
+Purpose: persistent checkpoint so Claude Code Local, Codex or another session can resume EP05 from the last verified step. Statuses: NOT_STARTED · IN_PROGRESS · PASS · FAIL · BLOCKED · AWAITING_APPROVAL. No secrets, raw LINE IDs or connection strings belong in this file. The machine-readable journal lives outside Git at `D:\S2A_PROJECT\PDA_BLISS_FLOW\shared\deploy-journal.json` (written by `scripts/flow-*.ps1`).
+
+## Resume protocol
+
+1. Read this file and the machine journal.
+2. Run `powershell -NoProfile -File scripts\flow-doctor.ps1` (read-only) to re-verify previously completed phases.
+3. Continue from the first phase that is not PASS. Never re-provision, re-migrate or re-create resources that the doctor reports as present and owned by FLOW.
+
+## Session 1 — 2026-11-30 22:11–22:30 +07:00 (cloud session, sandboxed)
+
+Could not execute host operations (Linux sandbox, no PowerShell/PM2/MariaDB/network). Only read-only code review was done; its gap analysis is carried into Phase C below. No resources were created.
+
+## Session 2 — 2026-11-30 from 22:25 +07:00 (Claude Code Local, native PowerShell on the company server)
+
+### Execution capabilities (Addendum 2 §2)
+
+| Capability                                  | Observed                                                                 | Status                                    |
+| ------------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------- |
+| Native PowerShell 5.1 + Git Bash            | available, elevated (Administrators)                                     | PASS                                      |
+| Repository read/write, `git fetch`          | works; `origin/main` = `397b8a6`                                         | PASS                                      |
+| Node / npm / PM2 / cloudflared              | node v24.19.0, npm 11.17.0, PM2 7.0.4, cloudflared (service)             | PASS                                      |
+| MariaDB client tools                        | `C:\Program Files\MariaDB 12.3\bin` (mariadb, mariadb-dump, mariabackup) | PASS (not on PATH; scripts use full path) |
+| MariaDB administrative login                | no credential available to the agent; interactive masked prompt required | AWAITING OWNER (one local command)        |
+| Cloudflare ingress change                   | tunnels are remotely managed (token mode); no local cert/API token       | AWAITING OWNER (dashboard, one hostname)  |
+| Outbound HTTPS (GitHub, npm, LINE API, NTP) | works                                                                    | PASS                                      |
+
+### Phase 0 — Baseline — PASS
+
+| Check         | Observed                                                                                                                  | Status |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------- | ------ |
+| Host identity | `S2A-SERVER`, Windows 11 Pro 10.0.26100, i7-10700, 63.7 GB RAM, uptime ~15 days                                           | PASS   |
+| Checkout      | `D:\S2A_PROJECT\pdabliss_flow`, `main`, HEAD = `origin/main` = `397b8a6a3097defb0ffb7702d0cc8391493bcbdf` (fetched 22:27) | PASS   |
+| Working tree  | clean except this journal                                                                                                 | PASS   |
+| Disk          | C: 100 GB free · D: 878 GB free · G: 1.7 TB free                                                                          | PASS   |
+
+### Phase A — Server preflight (sanitized) — PASS with recorded pre-existing findings
+
+- **PM2 (shared, 23 apps):** 22 online, `pos-app` stopped (pre-existing). `pdabliss-property-backend` shows 74 restarts (pre-existing, not FLOW). No `flow-*` names exist. PM2 home `C:\Users\This PC\.pm2`, daemon runs as the interactive user `This PC`. Resurrection: HKCU Run `pm2-windows-startup` + task `PM2 Auto Resurrect Boot` (Ready) + `C:\Scripts\pm2-autostart.vbs`; all resurrect from `dump.pm2`.
+- **Ports:** 6767, 6768 and 6769 are free. FLOW keeps API 6768 and gateway 6769 on 127.0.0.1. 6767 (Vite dev) is not used in production.
+- **MariaDB:** service `MariaDB` 12.3.3 (Running, Automatic, `NT SERVICE\MariaDB`), port 3306, InnoDB buffer pool 6 GB. **Pre-existing finding:** listens on `0.0.0.0:3306` with an enabled inbound Allow rule "MariaDB 3306" (profile Any), and the Private/Public firewall profiles are disabled. Not changed (shared infrastructure). FLOW mitigation: FLOW accounts exist only for `localhost` and `127.0.0.1`.
+- **PostgreSQL 18:** running, not used by FLOW.
+- **Cloudflare:** two remotely managed tunnels (`Cloudflared` → metrics 127.0.0.1:20241, ingress version 41, carries all `*.pdabliss.com` apps; `CloudflaredS2A` → 20242). `flow.pdabliss.com` has **no DNS record and no ingress rule** (free). The company convention (PDA SURPRISE / SOLUTION runbooks) is that the owner adds the public hostname on the existing tunnel in the dashboard.
+- **Scheduled tasks:** PDA ONE Production Backup runs daily at 00:30 as SYSTEM. FLOW backup will avoid that slot.
+- **Release convention:** `D:\S2A_PROJECT\<APP>\releases\<yyyyMMdd-HHmmss>-<name>-<sha7>`, `shared\`, `CURRENT_RELEASE.txt`, `deploys.log` (PDA_BLISS_SOLUTION). FLOW adopts `D:\S2A_PROJECT\PDA_BLISS_FLOW\`.
+
+### Phase B — Time synchronisation — PASS (offset) / AWAITING_APPROVAL (continuous discipline)
+
+- Timezone `SE Asia Standard Time` (UTC+07:00) — PASS.
+- Offset (`w32tm /stripchart /dataonly`): time.windows.com +0.0149…+0.0156 s (6 samples), th.pool.ntp.org +0.0152…+0.0159 s (6), time.google.com +0.0149…+0.0299 s (4). HTTPS `Date` headers (1 s resolution) from api.line.me, cloudflare.com and google.com are consistent. Repeatable |offset| < 0.03 s — **PASS** (requirement < 1 s).
+- Source: `time.windows.com,0x9` (NTP). Event 35 at 22:08 today: synchronising, stratum 5.
+- **Finding:** `W32Time` is _Manual (trigger start)_ and currently Stopped; the host is disciplined intermittently (domain-join/custom trigger + task), not continuously. Accurate today, but drift between triggers is not bounded by an always-on service. **Recommendation (needs owner approval, system-wide):** `sc config w32time start= auto` + `net start w32time` (no server/NTP-source change). Required before _worker activation_; not required for passive deployment. The application-side `DispatchClock` (provider `Date` reference) remains the second layer and is not weakened.
+
+- **Owner approval received (2026-11-30, via the Claude Code approval dialog):** W32Time automatic start. Executed 22:51: `sc config w32time start= auto` -> SUCCESS; `net start w32time` -> started. Now `StartMode=Auto, State=Running`. Peer `time.windows.com,0x9` is _Pending_, first poll in ~3.8 h (SpecialPollInterval 16384 s, the Windows default cadence). No `/resync` was forced (not part of the approval). Offset re-measured at 22:53: +0.033 s (3 samples). **Phase B = PASS** for passive deployment; the worker-activation gate re-checks `w32tm /query /status` = synchronised.
+
+### Phase C — Production target guards and activation policy — IMPLEMENTED, unit-verified (real-MariaDB verification pending E)
+
+Design and evidence: [EP05-PRODUCTION-GUARDS.md](EP05-PRODUCTION-GUARDS.md). Summary:
+
+- `apps/api/src/deployment/policy.ts` (new): explicit, host-bound deployment targets `production` / `rehearsal`, role-fixed accounts, post-connection identity + `SHOW GRANTS` least-privilege verification. `NODE_ENV=production` never resolves to the development database any more (EP04 latent risk closed).
+- `apps/api/src/deployment/runtime.ts` (new): single start-up path for API, worker and admin CLI. A deployment start refuses without `FLOW_ENV_FILE`, without `DATABASE_URL`, and **without an existing persistent control row** (the engine default would be RUNNING).
+- `db/guard.ts`: dev/test/shadow/destructive guards also refuse `pdabliss_flow_rehearsal` and `pdabliss_flow_restore`.
+- Worker: PRODUCTION still refused; DRY_RUN refused on production; deployment canary approval is `owner-approved:<target>:<session>` (no carry-over from development), ≤2 private ACTIVE destinations verified in the deployment DB, cap ≤3 (default 1), window ≤2 h.
+- `flow-admin`: `control-status`, `control-init --confirm` (EMERGENCY_STOP, idempotent, audited), `emergency-stop --confirm`, `deployment-state` (sanitized counts); `import-ep01-owner` refused on deployment databases; `promote-owner` needs `--deployment-recovery`.
+- `scripts/flow-migrate.mjs` (new): guarded production migration entry point (release-bound, drift/partial-failure refusal, backup evidence, `migrate deploy` only).
+- Gates after implementation (22:58): typecheck PASS; **376 unit tests, 0 failures** (api 197 incl. 16 new, worker 8 incl. 3 new); ESLint 0 problems; Prettier clean.
+
+### Deployment automation (Addendum 2 §3, §7) — written and syntax-verified
+
+`scripts/flow-doctor.ps1` (read-only doctor + non-interference snapshot/compare), `flow-db-provision.ps1` (owner-run, masked), `flow-release.ps1` (immutable release from a commit, pinned npm@11.21.3), `flow-deploy.ps1` (identity, migrate, control-init, start, verify, promote, persist, stop), `flow-backup.mjs` (guarded encrypted backup/verify/restore-drill/retention), `flow-backup-task.ps1` (FLOW-only SYSTEM task 03:15), `flow-rollback.ps1` (contain/release/unexpose), `flow-set-secret.ps1` (masked LINE secrets), `deploy/ecosystem.config.cjs` (no secrets; `filter_env: true`).
+
+**Finding fixed before first use:** PM2 copies the caller's environment into every app and into the shared `dump.pm2`. This shell carries `CLAUDE_CODE_MESSAGING_TOKEN` and other session variables. The FLOW ecosystem therefore uses `filter_env: true` plus an explicit OS allow-list, and `verify` / the doctor fail if any secret-like key appears in a FLOW process environment.
+
+Non-interference baseline captured 22:49:51 (`shared\evidence\20261130-224951-baseline-pre-ep05.json`): 23 PM2 apps (22 online, `pos-app` stopped; `pdabliss-property-backend` 74 restarts pre-existing), 4 services, 21 public hostnames (pre-existing non-2xx: `api-*` 404 at `/`, `pos-systems2a` 502, `pdabliss.s2aconsultant.com` no response, `www.pdabliss.com` 307). `dump.pm2` lists the same 23 apps, so a later `pm2 save` that only adds FLOW api/gateway is safe.
+
+### Owner actions — status verified on the server (not just reported)
+
+| Action                              | Owner answer (dialog)    | Server evidence (23:00)                                                                                                                                                                      | Status              |
+| ----------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| Run `scripts\flow-db-provision.ps1` | "Done" (twice)           | no `%USERPROFILE%\.pdabliss\flow` in any profile; hardened script writes `PDA_BLISS_FLOW\logs\provision-*.log` as its first action and no log exists -> the script has not run on S2A-SERVER | **BLOCKED (owner)** |
+| Cloudflare public hostname          | "Added" / "Saved it now" | tunnel :20241 config still version 41, :20242 version 12, no `flow.pdabliss.com` rule; DNS NXDOMAIN                                                                                          | **BLOCKED (owner)** |
+| W32Time automatic start             | Approved                 | executed and verified (above)                                                                                                                                                                | PASS                |
+
+## Phase table
+
+| Phase                                 | Status                        | Next executable action                                                                                       |
+| ------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 0 Baseline                            | PASS                          | —                                                                                                            |
+| A Server preflight + non-interference | PASS                          | baseline saved; compare after each phase (`flow-doctor.ps1 -CompareTo <baseline>`)                           |
+| B Time sync                           | PASS                          | worker gate re-checks synchronised status                                                                    |
+| C Production guards                   | PASS (unit) / real DB pending | rehearsal on `pdabliss_flow_rehearsal` after E                                                               |
+| D Candidate                           | IN_PROGRESS                   | local checkpoint commit + `flow-release.ps1 -AllowUnpushed`; full gate incl. `npm run test:db` after E; push |
+| E–F DB provision + migrate            | BLOCKED (owner)               | owner runs `flow-db-provision.ps1` in a normal PowerShell window; then rehearsal -> production migrate       |
+| G PM2 passive                         | NOT_STARTED                   | `flow-deploy.ps1 -Target production -Step identity,migrate,control-init,start,verify`                        |
+| H Cloudflare                          | BLOCKED (owner)               | owner adds `flow.pdabliss.com` -> HTTP `127.0.0.1:6769` on the *.pdabliss.com tunnel                         |
+| I–K Security / backup / monitoring    | NOT_STARTED                   | after G                                                                                                      |
+| L Passive acceptance                  | NOT_STARTED                   |                                                                                                              |
+| M Disabled worker                     | NOT_STARTED                   | AWAITING_APPROVAL once L passes                                                                              |
+| N–O LINE activation / pilot           | NOT_STARTED                   | each step separately gated                                                                                   |
+
+Resources created by EP05 so far (all FLOW-owned): `D:\S2A_PROJECT\PDA_BLISS_FLOW\{shared\evidence,logs}`; W32Time start type changed to Automatic (owner-approved, system-wide). No database, account, PM2 process, tunnel route or scheduled task has been created.
+Real LINE messages sent in EP05: **0**.

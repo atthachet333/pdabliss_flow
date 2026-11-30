@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+/**
+ * Sanitized PM2 inventory (EP05). Reads `pm2 jlist` and prints JSON with NO environment values:
+ * name, status, pid, restarts, uptime, memory, cwd, script, autostart and — for FLOW processes
+ * only — the NAMES of any secret-looking environment keys (expected: none) plus selected
+ * non-secret FLOW keys (NODE_ENV, FLOW_RELEASE_ID, ports, outbound mode, env-file path).
+ *
+ *   pm2 jlist | node scripts/flow-pm2-list.mjs
+ */
+import { readFileSync } from 'node:fs';
+
+// `--dump <path>`: names and statuses saved in a PM2 dump file (no environment values).
+const dumpAt = process.argv.indexOf('--dump');
+if (dumpAt > 0) {
+  let text = readFileSync(process.argv[dumpAt + 1], 'utf8');
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  const saved = JSON.parse(text).map((p) => ({ name: p.name, status: p.status ?? null }));
+  process.stdout.write(`${JSON.stringify(saved)}\n`);
+  process.exit(0);
+}
+
+let raw = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => (raw += d));
+process.stdin.on('end', () => {
+  if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1); // PowerShell pipes may add a BOM
+  const start = raw.indexOf('[');
+  const list = start >= 0 ? JSON.parse(raw.slice(start)) : [];
+  const SECRET = /(SECRET|TOKEN|PASSWORD|PASSWD|DATABASE_URL|_KEY$|^KEY$|CREDENTIAL|ACCESS_KEY)/i;
+  const FLOW_KEYS = [
+    'NODE_ENV',
+    'FLOW_RELEASE_ID',
+    'FLOW_ENV_FILE',
+    'API_PORT',
+    'GATEWAY_PORT',
+    'FLOW_OUTBOUND_MODE',
+  ];
+  const rows = list.map((p) => {
+    const e = p.pm2_env ?? {};
+    const env = { ...(e.env ?? {}) };
+    const flow = /^flow-/.test(p.name);
+    const row = {
+      name: p.name,
+      pmId: p.pm_id,
+      status: e.status,
+      pid: p.pid || null,
+      restarts: e.restart_time ?? 0,
+      unstableRestarts: e.unstable_restarts ?? 0,
+      uptimeMs: e.status === 'online' && e.pm_uptime ? Date.now() - e.pm_uptime : null,
+      memoryMB: Math.round((p.monit?.memory ?? 0) / 1048576),
+      cwd: e.pm_cwd ?? null,
+      script: e.pm_exec_path ?? null,
+      autostart: e.autostart !== false,
+    };
+    if (flow) {
+      const all = { ...env, ...e };
+      row.secretLikeEnvKeys = Object.keys(all).filter(
+        (k) => SECRET.test(k) && typeof all[k] === 'string',
+      );
+      row.flowEnv = Object.fromEntries(
+        FLOW_KEYS.filter((k) => env[k] ?? e[k]).map((k) => [k, env[k] ?? e[k]]),
+      );
+      row.filterEnv = e.filter_env === true;
+    }
+    return row;
+  });
+  process.stdout.write(`${JSON.stringify(rows)}\n`);
+});

@@ -37,6 +37,16 @@ export default tseslint.config(
     },
   },
   {
+    // EP05: PM2 process definitions are CommonJS (deploy/ecosystem.config.cjs).
+    files: ['**/*.cjs'],
+    languageOptions: {
+      ecmaVersion: 2023,
+      sourceType: 'commonjs',
+      globals: { ...globals.node },
+    },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
+  {
     files: ['apps/web/**/*.{ts,tsx}'],
     languageOptions: {
       globals: { ...globals.browser },

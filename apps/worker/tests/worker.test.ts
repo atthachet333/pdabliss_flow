@@ -12,6 +12,65 @@ const live = {
   FLOW_LIVE_TEST_UNTIL: '2026-11-29T14:00:00Z',
 };
 
+describe('EP05 deployment activation policy', () => {
+  const prod = { FLOW_DEPLOYMENT: 'production' };
+  const canary = {
+    ...prod,
+    FLOW_OUTBOUND_MODE: 'LIVE_TEST',
+    FLOW_LIVE_TEST_SESSION: 'ep05-canary-1',
+    FLOW_LIVE_TEST_APPROVED: 'owner-approved:production:ep05-canary-1',
+    FLOW_LIVE_TEST_DESTINATIONS: dest,
+    FLOW_LIVE_TEST_UNTIL: '2026-11-29T13:00:00Z',
+  };
+
+  it('production starts DISABLED by default and never accepts unrestricted PRODUCTION', () => {
+    assert.equal(parseWorkerConfig(prod, now).mode, 'DISABLED');
+    assert.throws(
+      () => parseWorkerConfig({ ...prod, FLOW_OUTBOUND_MODE: 'PRODUCTION' }, now),
+      WorkerConfigError,
+    );
+  });
+
+  it('DRY_RUN is refused on production (allowed on the rehearsal target)', () => {
+    assert.throws(
+      () => parseWorkerConfig({ ...prod, FLOW_OUTBOUND_MODE: 'DRY_RUN' }, now),
+      WorkerConfigError,
+    );
+    assert.equal(
+      parseWorkerConfig({ FLOW_DEPLOYMENT: 'rehearsal', FLOW_OUTBOUND_MODE: 'DRY_RUN' }, now).mode,
+      'DRY_RUN',
+    );
+    assert.throws(() => parseWorkerConfig({ FLOW_DEPLOYMENT: 'staging' }, now), WorkerConfigError);
+  });
+
+  it('a bounded canary needs its own target- and session-bound approval; cap defaults to 1', () => {
+    const c = parseWorkerConfig(canary, now);
+    assert.equal(c.mode, 'LIVE_TEST');
+    assert.equal(c.liveTest?.cap, 1);
+    const refused: Record<string, string>[] = [
+      { FLOW_LIVE_TEST_APPROVED: 'owner-approved' }, // development approval does not carry over
+      { FLOW_LIVE_TEST_APPROVED: 'owner-approved:rehearsal:ep05-canary-1' },
+      { FLOW_LIVE_TEST_APPROVED: 'owner-approved:production:other-session' },
+      { FLOW_LIVE_TEST_CAP: '4' },
+      {
+        FLOW_LIVE_TEST_DESTINATIONS: [
+          dest,
+          dest.replace('6666', '7777'),
+          dest.replace('6666', '8888'),
+        ].join(','),
+      },
+      { FLOW_LIVE_TEST_UNTIL: '2026-11-29T14:30:00Z' }, // 2.5 h window
+      { FLOW_LIVE_TEST_UNTIL: '2026-11-29T11:59:00Z' }, // already over
+    ];
+    for (const r of refused)
+      assert.throws(
+        () => parseWorkerConfig({ ...canary, ...r }, now),
+        WorkerConfigError,
+        JSON.stringify(r),
+      );
+  });
+});
+
 describe('worker configuration (fail closed)', () => {
   it('defaults to DISABLED — nothing is ever sent without explicit configuration', () => {
     const c = parseWorkerConfig({}, now);

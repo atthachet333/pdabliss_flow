@@ -25,6 +25,13 @@ const EXPECTED: Record<DbPurpose, string> = {
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
+/** EP05 deployment databases (production and its isolated rehearsal), refused here always. */
+const DEPLOYMENT_ONLY = new Set([
+  'pdabliss_flow',
+  'pdabliss_flow_rehearsal',
+  'pdabliss_flow_restore',
+]);
+
 export class DbGuardError extends Error {
   constructor(message: string) {
     super(message);
@@ -73,10 +80,9 @@ export function parseDatabaseUrl(url: string | undefined): DbTarget {
 /** Validates a URL for a purpose and returns the parsed target. Fails closed. */
 export function assertDatabaseTarget(url: string | undefined, purpose: DbPurpose): DbTarget {
   const t = parseDatabaseUrl(url);
-  if (t.database === DB_NAMES.production) {
-    throw new DbGuardError(
-      'The production database is not an allowed target in EP02 (development only).',
-    );
+  if (t.database === DB_NAMES.production || DEPLOYMENT_ONLY.has(t.database.toLowerCase())) {
+    // EP05: deployment databases are reachable only through src/deployment/policy.ts.
+    throw new DbGuardError('A deployment database is never a development, test or shadow target.');
   }
   const expected = EXPECTED[purpose];
   if (t.database !== expected) {

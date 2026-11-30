@@ -24,8 +24,12 @@ import { FileAccessStore, maskUserId } from '../auth/access.js';
 import { loadSecretFile, mergeEnv, SecretFileError } from '../config/secret-file.js';
 import { ApiError, UUID_RE } from '../core/context.js';
 import { DbGuardError } from '../db/guard.js';
+import { DeploymentPolicyError } from '../deployment/policy.js';
+import { openRuntimeStore, RuntimeStartError } from '../deployment/runtime.js';
+import { audit } from '../domain/audit.js';
 import { importOwner } from '../domain/identity.js';
-import { createPrismaClient, PrismaStore } from '../store/prisma.js';
+import { defaultControl } from '../notifications/engine.js';
+import type { PrismaStore } from '../store/prisma.js';
 
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -38,9 +42,11 @@ function stamp(d: Date): string {
 async function main(): Promise<number> {
   let env: Record<string, string | undefined>;
   let dir: string;
+  let secretFile: string | null;
   try {
     const secrets = loadSecretFile({ projectRoot: PROJECT_ROOT });
     dir = secrets.dir;
+    secretFile = secrets.file;
     env = mergeEnv(secrets.values, process.env, secrets.dir);
   } catch (err) {
     console.error(err instanceof SecretFileError ? err.message : 'Could not read the secret file.');
@@ -49,15 +55,141 @@ async function main(): Promise<number> {
   const args = process.argv.slice(2);
   const command = args.find((a) => !a.startsWith('--'));
   let store: PrismaStore;
+  let deployment: string | null = null;
   try {
-    store = new PrismaStore(createPrismaClient(env.DATABASE_URL, 'dev-runtime'));
+    // Same target resolution as the API and the worker: development by default, or an explicit
+    // host-bound deployment target under NODE_ENV=production (EP05). The control row is NOT
+    // required here so that control-init can create it.
+    const opened = await openRuntimeStore({
+      env,
+      processEnv: process.env,
+      secretFile,
+      requireControl: false,
+    });
+    if (!opened) {
+      console.error('Database is not configured.');
+      return 1;
+    }
+    store = opened.store;
+    deployment = opened.target.kind === 'deployment' ? opened.target.policy.target : null;
   } catch (err) {
-    console.error(err instanceof DbGuardError ? err.message : 'Database is not configured.');
+    console.error(
+      err instanceof DbGuardError ||
+        err instanceof DeploymentPolicyError ||
+        err instanceof RuntimeStartError
+        ? err.message
+        : 'Database is not configured.',
+    );
     return 1;
   }
+  if (deployment)
+    console.log(`flow-admin: ${deployment} deployment database (credentials not shown)`);
   try {
     switch (command) {
+      case 'control-status': {
+        const c = await store.getControl();
+        console.log(
+          c
+            ? `control ${c.state}  version ${c.version}  changed ${c.changedAt?.toISOString() ?? 'never'}`
+            : 'control NOT INITIALISED (a deployment runtime refuses to start)',
+        );
+        return 0;
+      }
+      case 'control-init': {
+        // Idempotent: creates the persistent control row as EMERGENCY_STOP only when absent.
+        // An existing row is never changed here (state changes belong to the Owner Console).
+        if (!args.includes('--confirm')) {
+          console.error('Usage: control-init --confirm   (creates EMERGENCY_STOP if missing)');
+          return 2;
+        }
+        const existing = await store.getControl();
+        if (existing) {
+          console.log(`control already initialised: ${existing.state} (unchanged)`);
+          return existing.state === 'EMERGENCY_STOP' || !deployment ? 0 : 3;
+        }
+        const now = new Date();
+        const row = await store.ensureControl({
+          ...defaultControl(now),
+          state: 'EMERGENCY_STOP',
+          reason: 'EP05 initial deployment state',
+          changedAt: now,
+        });
+        await audit(store, {
+          actorUserId: null,
+          action: 'notification.control.initialised',
+          resourceType: 'notification_control',
+          resourceId: row.id,
+          meta: { state: row.state, via: 'flow-admin' },
+          at: now,
+        });
+        console.log(`control initialised: ${row.state}`);
+        return row.state === 'EMERGENCY_STOP' ? 0 : 3;
+      }
+      case 'emergency-stop': {
+        // Incident containment (EP05 rollback runbook): stop all new dispatch from the server
+        // console, even when the web Owner Console is unavailable. Never resumes anything.
+        if (!args.includes('--confirm')) {
+          console.error('Usage: emergency-stop --confirm   (sets EMERGENCY_STOP; never resumes)');
+          return 2;
+        }
+        const now = new Date();
+        let c = await store.getControl();
+        if (!c) {
+          c = await store.ensureControl({
+            ...defaultControl(now),
+            state: 'EMERGENCY_STOP',
+            reason: 'Emergency stop from the server console',
+            changedAt: now,
+          });
+        } else if (c.state !== 'EMERGENCY_STOP') {
+          const updated = await store.updateControl(c.version, {
+            state: 'EMERGENCY_STOP',
+            reason: 'Emergency stop from the server console',
+            changedByUserId: null,
+            changedAt: now,
+            updatedAt: now,
+          });
+          if (!updated) {
+            console.error('The control changed concurrently. Run emergency-stop again.');
+            return 1;
+          }
+          c = updated;
+        }
+        await audit(store, {
+          actorUserId: null,
+          action: 'notification.control.emergency_stop',
+          resourceType: 'notification_control',
+          resourceId: c.id,
+          meta: { state: c.state, via: 'flow-admin' },
+          at: now,
+        });
+        console.log(`control ${c.state} (version ${c.version})`);
+        return c.state === 'EMERGENCY_STOP' ? 0 : 1;
+      }
+      case 'deployment-state': {
+        // Read-only, sanitized: counts and states only (no ids, names or LINE identifiers).
+        const c = await store.getControl();
+        const users = await store.listUsers({ limit: 500 });
+        const byStatus: Record<string, number> = {};
+        for (const u of users) byStatus[u.status] = (byStatus[u.status] ?? 0) + 1;
+        console.log(
+          JSON.stringify({
+            deployment: deployment ?? 'development',
+            control: c ? { state: c.state, version: c.version } : null,
+            owners: users.filter((u) => u.globalRole === 'OWNER' && u.status === 'ACTIVE').length,
+            users: byStatus,
+            deliveries: await store.countDeliveries({}),
+          }),
+        );
+        return 0;
+      }
       case 'import-ep01-owner': {
+        if (deployment) {
+          console.error(
+            'Refused: development identities are never imported into a deployment database. Use recent-signins + bootstrap-owner.',
+          );
+          return 1;
+        }
         const ep01 = new FileAccessStore({ dir });
         const owners = ep01.listUsers().filter((u) => u.role === 'owner' && u.status === 'active');
         if (owners.length === 0) {
@@ -112,6 +244,12 @@ async function main(): Promise<number> {
         const id = args.find((a) => UUID_RE.test(a));
         if (!id || !args.includes('--confirm')) {
           console.error('Usage: promote-owner <user-uuid> --confirm   (emergency recovery only)');
+          return 2;
+        }
+        if (deployment && !args.includes('--deployment-recovery')) {
+          console.error(
+            'Refused on a deployment database without --deployment-recovery (an additional OWNER is an owner-approved recovery action).',
+          );
           return 2;
         }
         const ident = await store.getIdentityByUserId(id);
@@ -188,7 +326,7 @@ async function main(): Promise<number> {
       }
       default:
         console.error(
-          'Commands: import-ep01-owner [--allow-additional-owner] | owners | recent-signins | bootstrap-owner <user-uuid> --confirm | promote-owner <user-uuid> --confirm',
+          'Commands: control-status | control-init --confirm | emergency-stop --confirm | deployment-state | import-ep01-owner [--allow-additional-owner] | owners | recent-signins | bootstrap-owner <user-uuid> --confirm | promote-owner <user-uuid> --confirm',
         );
         return 2;
     }
