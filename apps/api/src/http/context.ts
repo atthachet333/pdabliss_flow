@@ -12,7 +12,7 @@ export interface RequestAuth {
   sessionId: string;
   csrfToken: string;
   expiresAt: Date;
-  /** Issuance time of the server-verified LINE token. A session rotation cannot extend it. */
+  /** Issuance time of a server-verified LINE proof consumed for this session. */
   authenticatedAt: Date | null;
 }
 
@@ -70,7 +70,7 @@ export async function authenticate(
       state: sessionStateCode(resolved.status),
     });
   const actor = await loadActor(deps.store, resolved.session.userId);
-  if (!actor)
+  if (!actor || !(await deps.sessions.stillActive(resolved.sessionId)))
     throw new ApiError(401, 'UNAUTHENTICATED', 'Sign in required', { state: 'unauthenticated' });
   return {
     actor,

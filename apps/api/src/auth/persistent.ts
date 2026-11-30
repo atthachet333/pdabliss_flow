@@ -10,9 +10,13 @@
  *    gets the same token without storing it.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { RECENT_LINE_LOGIN_MS } from '@flow/shared';
 import type { Clock } from '../core/context.js';
 import { newId } from '../core/context.js';
 import type { SessionRow, Store } from '../store/types.js';
+import { retryWriteConflict } from '../domain/transaction.js';
+
+const LINE_FRESHNESS_SCOPE = 'auth.line-freshness';
 
 export interface SessionPolicy {
   absoluteMs: number;
@@ -57,7 +61,7 @@ export class PersistentSessions {
 
   async create(
     userId: string,
-    tokenIssuedAt: Date,
+    proof: { iat: number; exp: number },
     replacing: string | null,
   ): Promise<{ sessionId: string; session: SessionRow }> {
     const sessionId = randomBytes(32).toString('base64url');
@@ -67,20 +71,51 @@ export class PersistentSessions {
       keyHash: this.keyFor(sessionId),
       userId,
       createdAt: now,
-      lineAuthenticatedAt: tokenIssuedAt <= now ? tokenIssuedAt : now,
+      lineAuthenticatedAt: null,
       lastSeenAt: now,
       absoluteExpiresAt: new Date(now.getTime() + this.policy.absoluteMs),
       endedAt: null,
       endReason: null,
     };
-    await this.store.transaction(async (tx) => {
-      await tx.createSession(session);
-      if (replacing && replacing.length <= 128) {
-        const previous = await tx.getSessionByKeyHash(this.keyFor(replacing));
-        if (previous && !previous.endedAt) await tx.endSession(previous.id, 'REPLACED', now);
+    const created = await retryWriteConflict(this.store, async (tx) => {
+      const user = await tx.getUser(userId, true);
+      const previous =
+        replacing && replacing.length <= 128
+          ? await tx.getSessionByKeyHash(this.keyFor(replacing))
+          : null;
+      const issuedAt = new Date(proof.iat * 1000);
+      const expiresAt = new Date(proof.exp * 1000);
+      const scope = LINE_FRESHNESS_SCOPE;
+      const key = String(proof.iat);
+      let authenticatedAt: Date | null = null;
+      if (Number.isSafeInteger(proof.iat) && expiresAt > now) {
+        const used = await tx.getIdempotency(userId, scope, key);
+        if (!used) {
+          const fresh =
+            user?.status === 'ACTIVE' &&
+            (!user.statusChangedAt || issuedAt > user.statusChangedAt) &&
+            issuedAt <= now &&
+            now.getTime() - issuedAt.getTime() < RECENT_LINE_LOGIN_MS &&
+            !(await tx.wasLineProofObserved(userId, issuedAt));
+          await tx.createIdempotency({
+            id: newId(),
+            userId,
+            scope,
+            key,
+            resultId: fresh ? session.id : null,
+            createdAt: now,
+            expiresAt,
+          });
+          authenticatedAt = fresh ? issuedAt : null;
+        }
       }
+      const row = { ...session, lineAuthenticatedAt: authenticatedAt };
+      await tx.createSession(row);
+      if (previous?.userId === userId && !previous.endedAt)
+        await tx.endSession(previous.id, 'REPLACED', now);
+      return { sessionId, session: row };
     });
-    return { sessionId, session };
+    return created;
   }
 
   async resolve(
@@ -104,7 +139,17 @@ export class PersistentSessions {
       await this.store.touchSession(s.id, now);
       s.lastSeenAt = now;
     }
+    if (s.lineAuthenticatedAt) {
+      const key = String(Math.floor(s.lineAuthenticatedAt.getTime() / 1000));
+      const proof = await this.store.getIdempotency(s.userId, LINE_FRESHNESS_SCOPE, key);
+      if (proof?.resultId !== s.id || proof.expiresAt <= now) s.lineAuthenticatedAt = null;
+    }
     return { status: 'active', session: s, sessionId };
+  }
+
+  async stillActive(sessionId: string): Promise<boolean> {
+    const current = await this.store.getSessionByKeyHash(this.keyFor(sessionId));
+    return !!current && !current.endedAt && this.expiresAt(current) > this.clock();
   }
 
   async end(

@@ -159,12 +159,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
       result.identity.name,
       deps.config.line.loginChannelId as string,
     );
-    const actor = (await loadActor(deps.store, user.id)) as Actor;
     const { sessionId, session } = await deps.sessions.create(
       user.id,
-      new Date(result.identity.iat * 1000),
+      result.identity,
       readSessionCookie(request, deps.cookie) ?? null,
     );
+    const actor = (await loadActor(deps.store, user.id)) as Actor;
     const expiresAt = deps.sessions.expiresAt(session);
     setSessionCookie(
       reply,
@@ -172,8 +172,11 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
       sessionId,
       (expiresAt.getTime() - session.createdAt.getTime()) / 1000,
     );
-    request.log.info({ outcome: accountState(user) }, 'auth.login');
-    return reply.code(200).send(sessionView(actor, deps.sessions.csrfFor(sessionId), expiresAt));
+    request.log.info({ outcome: accountState(actor.user) }, 'auth.login');
+    return reply.code(200).send({
+      ...sessionView(actor, deps.sessions.csrfFor(sessionId), expiresAt),
+      recentLineLogin: session.lineAuthenticatedAt !== null,
+    });
   });
 
   app.get('/api/auth/session', async (request, reply) => {
@@ -194,7 +197,7 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
       return reply.code(401).send({ state });
     }
     const actor = await loadActor(deps.store, resolved.session.userId);
-    if (!actor) {
+    if (!actor || !(await deps.sessions.stillActive(resolved.sessionId))) {
       clearSessionCookie(reply, deps.cookie);
       return reply.code(401).send({ state: 'unauthenticated' });
     }
@@ -237,6 +240,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     const resolved = await deps.sessions.resolve(readSessionCookie(request, deps.cookie) ?? null);
     if (resolved.status !== 'active') return reply.code(401).send({ state: 'unauthenticated' });
     const actor = await loadActor(deps.store, resolved.session.userId);
+    if (!(await deps.sessions.stillActive(resolved.sessionId)))
+      return reply.code(401).send({ state: 'unauthenticated' });
     if (!actor || !isOwner(actor))
       return reply.code(403).send(err('FORBIDDEN', 'Owner access is required'));
     if (!deps.messaging)

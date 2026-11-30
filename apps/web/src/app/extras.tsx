@@ -98,17 +98,22 @@ export function ScopeChooser({
   value,
   onChange,
   verb,
+  bill = false,
   extra,
 }: {
   value: SeriesScope;
   onChange: (s: SeriesScope) => void;
   verb: 'แก้ไข' | 'ยกเลิก';
+  bill?: boolean;
   extra?: ReactNode;
 }) {
   const name = useId();
   return (
     <fieldset className="scope">
-      <legend className="f-label">{verb}รายการทำซ้ำนี้แบบใด</legend>
+      <legend className="f-label">
+        {verb}
+        {bill ? 'บิล' : 'รายการ'}ทำซ้ำนี้แบบใด
+      </legend>
       {(['THIS', 'FUTURE', 'ALL'] as const).map((s) => (
         <label key={s} className={`pick scope__opt${value === s ? ' scope__opt--on' : ''}`}>
           <input
@@ -125,7 +130,7 @@ export function ScopeChooser({
         </label>
       ))}
       <p className="f-hint">
-        ครั้งที่เคยแก้ไขแยกไว้ ครั้งที่ยกเลิกแล้ว และบิลที่ชำระแล้ว จะไม่ถูกเปลี่ยนโดยการ{verb}ทั้งรายการ
+        ครั้งที่เคยแก้ไขแยกไว้ ครั้งที่ยกเลิกแล้ว{bill ? ' และบิลที่ชำระแล้ว' : ''} จะไม่ถูกเปลี่ยนโดยการ{verb}ทั้งรายการ
       </p>
       {extra}
     </fieldset>

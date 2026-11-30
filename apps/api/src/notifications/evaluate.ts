@@ -40,6 +40,7 @@ export interface EligibleContext {
   destination: DestinationRow;
   policy: ContentPolicy;
   template: SallyTemplateId;
+  creatorAuthzVersion: number | undefined;
   recipient: UserRow | null;
 }
 
@@ -156,6 +157,7 @@ export async function evaluateDelivery(
   if (!shared.eligible) return no(shared.reason);
 
   if (destination.kind === 'GROUP') {
+    if (creatorMember?.role === 'VIEWER') return no('destination-not-authorized');
     if (destination.workspaceId !== a.workspaceId) return no('destination-not-authorized');
     const isAdmin = creatorMember?.status === 'ACTIVE' && creatorMember.role === 'ADMIN';
     if (!isAdmin) {
@@ -183,6 +185,7 @@ export async function evaluateDelivery(
       destination,
       policy: link.contentPolicy,
       recipient,
+      creatorAuthzVersion: creator?.authzVersion,
       template: selectReminderTemplate({
         kind: a.kind,
         category: link.contentPolicy === 'PRIVACY_SAFE' ? 'business' : a.category,

@@ -291,24 +291,22 @@ export class AuthController {
       exp * 1000 > now + 30_000 &&
       iat !== null &&
       now - iat * 1000 < RECENT_LINE_LOGIN_MS;
-    if (!fresh) {
-      if (liff.isInClient() || !this.deps.guard.allow()) return 'unavailable';
-      if (liff.isLoggedIn()) liff.logout();
-      const path = returnPath.startsWith('/') && !returnPath.startsWith('//') ? returnPath : '/';
-      if (path.includes('\\')) return 'unavailable';
-      liff.login(`${this.deps.location.origin}${path.split(/[?#]/)[0]}`);
-      return 'redirecting';
-    }
-    try {
-      const result = await this.deps.api.exchange(token as string);
-      if ('user' in result && result.state === 'approved') {
+    if (fresh) {
+      try {
+        const result = await this.deps.api.exchange(token);
+        if (!('user' in result) || result.state !== 'approved') return 'unavailable';
         this.set({ kind: 'approved', user: result.user, expiresAt: result.expiresAt });
-        return 'ok';
+        if (result.recentLineLogin === true) return 'ok';
+      } catch {
+        return 'unavailable';
       }
-    } catch {
-      /* falls through */
     }
-    return 'unavailable';
+    if (liff.isInClient() || !this.deps.guard.allow()) return 'unavailable';
+    if (liff.isLoggedIn()) liff.logout();
+    const path = returnPath.startsWith('/') && !returnPath.startsWith('//') ? returnPath : '/';
+    if (path.includes('\\')) return 'unavailable';
+    liff.login(`${this.deps.location.origin}${path.split(/[?#]/)[0]}`);
+    return 'redirecting';
   }
 
   /** "Log in with LINE" button (external browsers). */

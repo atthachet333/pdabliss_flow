@@ -35,6 +35,7 @@ import {
   type ControlRow,
   type DeliveryPatch,
   type DeliveryQuery,
+  type AppointmentViewScope,
   type DeliverySuppressionScope,
   type DeliveryRow,
   type DeliveryStatus,
@@ -316,8 +317,12 @@ export class PrismaStore implements Store {
   async updateIdentityVerifiedAt(userId: string, at: Date) {
     await this.db.lineIdentity.updateMany({ where: { userId }, data: { lastVerifiedAt: at } });
   }
-  async getUser(id: string) {
-    return this.db.user.findUnique({ where: { id } });
+  async getUser(id: string, lock = false) {
+    if (!lock) return this.db.user.findUnique({ where: { id } });
+    const rows = await this.db.$queryRaw<
+      UserRow[]
+    >`SELECT * FROM users WHERE id = ${id} FOR UPDATE`;
+    return rows[0] ?? null;
   }
   async getUsers(ids: string[]) {
     if (!ids.length) return [];
@@ -375,6 +380,13 @@ export class PrismaStore implements Store {
   // ───────── sessions
   async createSession(row: SessionRow) {
     await guarded(this.db.session.create({ data: { ...row, keyHash: bytes(row.keyHash) } }));
+  }
+  async wasLineProofObserved(userId: string, issuedAt: Date) {
+    const row = await this.db.session.findFirst({
+      where: { userId, lineAuthenticatedAt: issuedAt },
+      select: { id: true },
+    });
+    return row !== null;
   }
   async getSessionByKeyHash(keyHash: Uint8Array) {
     const s = await this.db.session.findUnique({ where: { keyHash: bytes(keyHash) } });
@@ -831,7 +843,16 @@ export class PrismaStore implements Store {
   }
 
   // ───────── operations
+  async visibleAppointmentIds(scope: AppointmentViewScope) {
+    const rows = await this.db.appointment.findMany({
+      where: this.visibleWhere(scope.viewerUserId, scope.workspaceIds),
+      select: { id: true },
+    });
+    return rows.map((row) => row.id);
+  }
+
   async listReminderActivity(q: {
+    scope?: AppointmentViewScope;
     fireFrom: Date;
     fireTo: Date;
     statuses?: ReminderStatus[];
@@ -843,7 +864,12 @@ export class PrismaStore implements Store {
       where: {
         fireAt: { gte: q.fireFrom, lte: q.fireTo },
         ...(q.statuses ? { status: { in: q.statuses } } : {}),
-        ...(q.workspaceIds ? { appointment: { workspaceId: { in: q.workspaceIds } } } : {}),
+        appointment: {
+          AND: [
+            ...(q.scope ? [this.visibleWhere(q.scope.viewerUserId, q.scope.workspaceIds)] : []),
+            ...(q.workspaceIds ? [{ workspaceId: { in: q.workspaceIds } }] : []),
+          ],
+        },
       },
       include: { appointment: { include: bundleInclude } },
       orderBy: [{ fireAt: 'asc' }, { id: 'asc' }],
@@ -852,7 +878,12 @@ export class PrismaStore implements Store {
     });
     return rows.map(({ appointment, ...rule }) => ({ rule, bundle: mapBundle(appointment) }));
   }
-  async countReminderRules(q: { statuses?: ReminderStatus[]; fireFrom?: Date; fireTo?: Date }) {
+  async countReminderRules(q: {
+    scope?: AppointmentViewScope;
+    statuses?: ReminderStatus[];
+    fireFrom?: Date;
+    fireTo?: Date;
+  }) {
     const fire =
       q.fireFrom || q.fireTo
         ? {
@@ -864,15 +895,26 @@ export class PrismaStore implements Store {
         : {};
     const rows = await this.db.reminderRule.groupBy({
       by: ['status'],
-      where: { ...(q.statuses ? { status: { in: q.statuses } } : {}), ...fire },
+      where: {
+        ...(q.statuses ? { status: { in: q.statuses } } : {}),
+        ...(q.scope
+          ? { appointment: this.visibleWhere(q.scope.viewerUserId, q.scope.workspaceIds) }
+          : {}),
+        ...fire,
+      },
       _count: { _all: true },
     });
     const out: Partial<Record<ReminderStatus, number>> = {};
     for (const r of rows) out[r.status] = r._count._all;
     return out;
   }
-  async countAudit(q: { since: Date }) {
-    return this.db.auditLog.count({ where: { createdAt: { gte: q.since } } });
+  async countAudit(q: { since: Date; excludeResourceTypes?: string[] }) {
+    return this.db.auditLog.count({
+      where: {
+        createdAt: { gte: q.since },
+        ...(q.excludeResourceTypes ? { resourceType: { notIn: q.excludeResourceTypes } } : {}),
+      },
+    });
   }
   async listIdentities(userIds: string[]) {
     if (!userIds.length) return [];
@@ -955,6 +997,7 @@ export class PrismaStore implements Store {
 
   // ───────── EP03 notification engine
   async listDueReminders(q: {
+    scope?: AppointmentViewScope;
     fireFrom: Date;
     fireTo: Date;
     after?: { fireAt: Date; id: string };
@@ -964,6 +1007,9 @@ export class PrismaStore implements Store {
       where: {
         status: 'SCHEDULED',
         fireAt: { gte: q.fireFrom, lte: q.fireTo },
+        ...(q.scope
+          ? { appointment: this.visibleWhere(q.scope.viewerUserId, q.scope.workspaceIds) }
+          : {}),
         ...(q.after
           ? {
               OR: [
@@ -992,7 +1038,19 @@ export class PrismaStore implements Store {
     );
     return r.count;
   }
-  async getDelivery(id: string) {
+  async lockDeliveryContext(appointmentId: string, workspaceId: string, destinationId: string) {
+    await this.db.$queryRaw`SELECT id FROM appointments WHERE id = ${appointmentId} FOR UPDATE`;
+    await this.db.$queryRaw`SELECT id FROM workspaces WHERE id = ${workspaceId} FOR UPDATE`;
+    await this.db
+      .$queryRaw`SELECT id FROM line_destinations WHERE id = ${destinationId} FOR UPDATE`;
+  }
+  async getDelivery(id: string, lock = false) {
+    if (lock) {
+      const [row] = await this.db.$queryRaw<
+        DeliveryRow[]
+      >`SELECT * FROM notification_deliveries WHERE id = ${id} FOR UPDATE`;
+      return row ? { ...row, maybeSent: Boolean(row.maybeSent) } : null;
+    }
     const d = await this.db.notificationDelivery.findUnique({ where: { id } });
     return d ? mapDelivery(d) : null;
   }
@@ -1007,18 +1065,27 @@ export class PrismaStore implements Store {
     return rows.map(mapDelivery);
   }
   async suppressDeliveries(scope: DeliverySuppressionScope, reason: string, now: Date) {
-    const target =
-      'destinationId' in scope
-        ? Prisma.sql`d.destinationId = ${scope.destinationId}`
-        : Prisma.sql`EXISTS (SELECT 1 FROM appointments a WHERE a.id = d.appointmentId AND a.createdByUserId = ${scope.creatorId})`;
+    const destination = scope.destinationId
+      ? Prisma.sql`AND d.destinationId = ${scope.destinationId}`
+      : Prisma.empty;
+    const creator = scope.creatorId
+      ? Prisma.sql`AND EXISTS (SELECT 1 FROM appointments a WHERE a.id = d.appointmentId AND a.createdByUserId = ${scope.creatorId})`
+      : Prisma.empty;
     const workspace = scope.workspaceId
       ? Prisma.sql`AND d.workspaceId = ${scope.workspaceId}`
       : Prisma.empty;
+    const kind = scope.destinationKind
+      ? Prisma.sql`AND d.destinationKind = ${scope.destinationKind}`
+      : Prisma.empty;
     return this.db.$executeRaw`
       UPDATE notification_deliveries d
-      SET d.status = IF(d.maybeSent, 'DELIVERY_UNCERTAIN', 'SUPPRESSED'), d.reasonCode = ${reason},
-        d.leaseOwner = NULL, d.leaseUntil = NULL, d.completedAt = ${now}, d.updatedAt = ${now}
-      WHERE d.status IN ('PENDING', 'RETRY_PENDING', 'CLAIMED') AND ${target} ${workspace}`;
+      SET d.reasonCode = ${reason},
+        d.leaseOwner = IF(d.status = 'SENDING', d.leaseOwner, NULL),
+        d.leaseUntil = IF(d.status = 'SENDING', d.leaseUntil, NULL),
+        d.completedAt = IF(d.status = 'SENDING', d.completedAt, ${now}),
+        d.updatedAt = ${now},
+        d.status = IF(d.status = 'SENDING', d.status, IF(d.maybeSent, 'DELIVERY_UNCERTAIN', 'SUPPRESSED'))
+      WHERE d.status IN ('PENDING', 'RETRY_PENDING', 'CLAIMED', 'SENDING') ${destination} ${creator} ${workspace} ${kind}`;
   }
   async countDeliveries(
     q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
@@ -1032,9 +1099,13 @@ export class PrismaStore implements Store {
     for (const r of rows) out[r.status] = r._count._all;
     return out;
   }
-  async oldestDue(now: Date) {
+  async oldestDue(now: Date, appointmentIds?: string[]) {
     const r = await this.db.notificationDelivery.findFirst({
-      where: { status: { in: ['PENDING', 'RETRY_PENDING'] }, nextAttemptAt: { lte: now } },
+      where: deliveryWhere({
+        statuses: ['PENDING', 'RETRY_PENDING'],
+        dueBefore: now,
+        ...(appointmentIds ? { appointmentIds } : {}),
+      }),
       orderBy: [{ nextAttemptAt: 'asc' }],
       select: { nextAttemptAt: true },
     });
@@ -1103,9 +1174,13 @@ export class PrismaStore implements Store {
     });
     return n.count === 1 ? this.getDelivery(id) : null;
   }
-  async sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[]) {
+  async sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[], excludeId?: string) {
     const r = await this.db.notificationDelivery.aggregate({
-      where: { liveSession, status: { in: statuses } },
+      where: {
+        liveSession,
+        status: { in: statuses },
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+      },
       _sum: { estimatedCost: true },
     });
     return r._sum.estimatedCost ?? 0;
@@ -1113,6 +1188,7 @@ export class PrismaStore implements Store {
   async sumDeliveryCost(q: {
     statuses: DeliveryStatus[];
     since: Date;
+    appointmentIds?: string[];
     includeAmbiguousRetries?: boolean;
   }) {
     const r = await this.db.notificationDelivery.aggregate({
@@ -1124,15 +1200,19 @@ export class PrismaStore implements Store {
             : []),
         ],
         updatedAt: { gte: q.since },
+        ...(q.appointmentIds ? { appointmentId: { in: q.appointmentIds } } : {}),
       },
       _sum: { estimatedCost: true },
       _count: { _all: true },
     });
     return { jobs: r._count._all, cost: r._sum.estimatedCost ?? 0 };
   }
-  async lastAcceptedAt() {
+  async lastAcceptedAt(appointmentIds?: string[]) {
     const r = await this.db.notificationDelivery.findFirst({
-      where: { acceptedAt: { not: null } },
+      where: {
+        acceptedAt: { not: null },
+        ...(appointmentIds ? { appointmentId: { in: appointmentIds } } : {}),
+      },
       orderBy: [{ acceptedAt: 'desc' }],
       select: { acceptedAt: true },
     });

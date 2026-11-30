@@ -79,23 +79,28 @@ export function createLinePushClient(opts: PushClientOptions): LinePusher {
       } catch (err) {
         const timeout =
           err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
-        // A timeout means the request was transmitted and the outcome is unknown.
+        // A timeout or socket reset can occur after the provider accepts the request.
         return {
           kind: 'retryable',
           status: null,
           reason: timeout ? 'provider-timeout' : 'provider-network',
-          sent: timeout,
+          sent: true,
           retryAfterMs: null,
         };
       }
       const requestId = res.headers.get('x-line-request-id');
       if (res.status === 200) return { kind: 'accepted', requestId, duplicate: false };
-      if (res.status === 409)
+      if (res.status === 409) {
+        const acceptedId = res.headers.get('x-line-accepted-request-id');
+        if (acceptedId) return { kind: 'accepted', requestId: acceptedId, duplicate: true };
         return {
-          kind: 'accepted',
-          requestId: res.headers.get('x-line-accepted-request-id') ?? requestId,
-          duplicate: true,
+          kind: 'retryable',
+          status: 409,
+          reason: 'provider-invalid-response',
+          sent: true,
+          retryAfterMs: null,
         };
+      }
       if (res.status === 401 || res.status === 403)
         return { kind: 'rejected', status: res.status, reason: 'provider-unauthorized' };
       if (res.status === 429) {

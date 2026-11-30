@@ -12,6 +12,7 @@ const targets = {
   smoke: { users: 10, appointments: 100, concurrent: 5 },
   small: { users: 50, appointments: 1000, concurrent: 12 },
   growth: { users: 100, appointments: 5000, concurrent: 16 },
+  maximum: { users: 250, appointments: 20000, concurrent: 16 },
 };
 type Tier = keyof typeof targets;
 
@@ -207,8 +208,8 @@ if (tier === 'cleanup') {
   await store.close();
   console.log('Disposable FLOW test database fixtures cleared.');
 } else {
-  if (tier !== 'smoke' && tier !== 'small' && tier !== 'growth')
-    throw new Error('Specify smoke, small, growth or cleanup.');
+  if (tier !== 'smoke' && tier !== 'small' && tier !== 'growth' && tier !== 'maximum')
+    throw new Error('Specify smoke, small, growth, maximum or cleanup.');
   const result = await stress(tier);
   const evidence = {
     platform: process.platform,
@@ -219,8 +220,9 @@ if (tier === 'cleanup') {
     systemMemoryGiB: Math.round(totalmem() / 2 ** 30),
     ...result,
   };
-  await mkdir('.qa/ep04', { recursive: true });
-  await writeFile(`.qa/ep04/stress-${tier}.json`, JSON.stringify(evidence, null, 2));
+  const evidenceDirectory = process.env.FLOW_QA_EVIDENCE_DIR ?? '.qa/ep04';
+  await mkdir(evidenceDirectory, { recursive: true });
+  await writeFile(`${evidenceDirectory}/stress-${tier}.json`, JSON.stringify(evidence, null, 2));
   console.log(JSON.stringify(evidence));
   // The verifier immediately uses the synthetic snapshot for the restore drill, then resets it.
 }

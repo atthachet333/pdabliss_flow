@@ -837,7 +837,7 @@ export class AppointmentService {
       enabled: r.enabled,
       status: r.status,
       fireAt: r.fireAt?.toISOString() ?? null,
-      labelTh: labelFor(r),
+      labelTh: labelFor(r, b.appointment.kind),
       deliveries: deliveries
         .filter((d) => r.fireAt && d.fireAt.getTime() === r.fireAt.getTime())
         .map((d) => ({
@@ -1177,14 +1177,17 @@ export function seriesRule(r: SeriesRow) {
   };
 }
 
-function labelFor(r: ReminderRuleRow): string {
-  return reminderLabelTh({
-    kind: r.kind,
-    offsetMinutes: r.offsetMinutes,
-    dayOffset: r.dayOffset,
-    localTime: r.localTime,
-    enabled: r.enabled,
-  });
+function labelFor(r: ReminderRuleRow, kind: 'EVENT' | 'BILL'): string {
+  return reminderLabelTh(
+    {
+      kind: r.kind,
+      offsetMinutes: r.offsetMinutes,
+      dayOffset: r.dayOffset,
+      localTime: r.localTime,
+      enabled: r.enabled,
+    },
+    kind,
+  );
 }
 
 function diffFields(prev: AppointmentBundle, next: AppointmentBundle): string[] {

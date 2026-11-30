@@ -21,7 +21,7 @@ import { CONTROL_ID, NotificationEngine, readControl } from '../notifications/en
 import { CLOCK_REFERENCE_MAX_AGE_MS } from '../notifications/clock-health.js';
 import type { DeliveryRow, HeartbeatRow, Store, WorkspaceRow } from '../store/types.js';
 import { audit } from './audit.js';
-import { type Actor, canViewAppointment, isOwner } from './policy.js';
+import { type Actor, appointmentViewScope, canViewAppointment, isOwner } from './policy.js';
 
 export type ControlAction = 'pause' | 'resume' | 'emergency-stop';
 
@@ -214,10 +214,12 @@ export class NotificationAdminService {
   /** Delivery history with the same redaction rules as the Activity Center. */
   async deliveries(
     actor: Actor,
-    q: { status?: DeliveryStatus; from?: Date; to?: Date; limit: number; offset: number },
+    q: { statuses?: DeliveryStatus[]; from?: Date; to?: Date; limit: number; offset: number },
   ): Promise<DeliveryListDto> {
+    const appointmentIds = await this.store.visibleAppointmentIds(appointmentViewScope(actor));
     const rows = await this.store.listDeliveries({
-      ...(q.status ? { statuses: [q.status] } : {}),
+      appointmentIds,
+      ...(q.statuses ? { statuses: q.statuses } : {}),
       ...(q.from ? { fireFrom: q.from } : {}),
       ...(q.to ? { fireTo: q.to } : {}),
       order: 'desc',
@@ -227,6 +229,7 @@ export class NotificationAdminService {
     const page = rows.slice(0, q.limit);
     const items = await this.project(actor, page);
     const totals = await this.store.countDeliveries({
+      appointmentIds,
       ...(q.from ? { fireFrom: q.from } : {}),
       ...(q.to ? { fireTo: q.to } : {}),
     });
@@ -310,7 +313,7 @@ export class NotificationAdminService {
         retry: { baseMs: 0, maxMs: 0, maxAttempts: 0, jitter: 0 },
       },
     );
-    const entries = await engine.plan(hours * 3_600_000);
+    const entries = await engine.plan(hours * 3_600_000, appointmentViewScope(actor));
     const bundles = new Map(
       (
         await this.store.getAppointmentBundles([...new Set(entries.map((e) => e.appointmentId))])

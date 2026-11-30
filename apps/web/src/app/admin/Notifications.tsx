@@ -12,6 +12,7 @@ import {
   buildSallyMessage,
   DELIVERY_REASON_LABEL_TH,
   DELIVERY_STATUS_LABEL_TH,
+  DELIVERY_STATUS_GROUP_LABEL_TH,
   DELIVERY_STATUSES,
   type DeliveryItemDto,
   type DeliveryStatus,
@@ -392,7 +393,7 @@ export function DeliveriesPage() {
   return (
     <AdminPage
       title="ประวัติการส่งแจ้งเตือน"
-      intro="งานส่งทุกปลายทาง พร้อมสถานะ จำนวนครั้งที่ลอง และสาเหตุที่ไม่ได้ส่ง — รายการที่คุณไม่มีสิทธิ์เห็นเนื้อหาถูกปิดบังโดยเซิร์ฟเวอร์"
+      intro="งานส่งของรายการที่คุณมีสิทธิ์ดู พร้อมสถานะ จำนวนครั้งที่ลอง และสาเหตุที่ไม่ได้ส่ง"
       actions={
         <Link className="f-btn" to="/admin/notifications">
           กลับไปหน้าการแจ้งเตือน
@@ -408,6 +409,11 @@ export function DeliveriesPage() {
             onChange={(e) => setParams(withParam(params, 'status', e.target.value))}
           >
             <option value="">ทั้งหมด</option>
+            {Object.entries(DELIVERY_STATUS_GROUP_LABEL_TH).map(([group, label]) => (
+              <option key={group} value={group}>
+                {label}
+              </option>
+            ))}
             {DELIVERY_STATUSES.map((s: DeliveryStatus) => (
               <option key={s} value={s}>
                 {DELIVERY_STATUS_LABEL_TH[s]}

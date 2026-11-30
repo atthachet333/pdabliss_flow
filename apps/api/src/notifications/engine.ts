@@ -38,6 +38,7 @@ import type {
   ControlRow,
   DeliveryPatch,
   DeliveryRow,
+  AppointmentViewScope,
   DeliveryStatus,
   QuotaMonthRow,
   Store,
@@ -48,8 +49,38 @@ import { reviveDeliveries } from './reconcile.js';
 
 export const CONTROL_ID = 'global';
 const QUEUED: DeliveryStatus[] = ['PENDING', 'RETRY_PENDING'];
+const MAX_PUSH_TIMEOUT_MS = 30_000;
+const INVALIDATED_DURING_SEND = new Set([
+  'creator-inactive',
+  'recipient-inactive',
+  'destination-not-authorized',
+  'destination-inactive',
+]);
+
+/**
+ * FLOW keys its ledger in Bangkok time. LINE does not specify the monthly counter's reset
+ * timezone in the API reference. Hold across every civil midnight that could reset it.
+ */
+export function unambiguousQuotaMonth(earliest: Date, latest: Date): string | null {
+  const hour = 3_600_000;
+  const utcMonth = (time: number) => new Date(time).toISOString().slice(0, 7);
+  return utcMonth(earliest.getTime() - 12 * hour) === utcMonth(latest.getTime() + 14 * hour)
+    ? quotaMonthKey(latest)
+    : null;
+}
+
+function canRetryInMonth(d: DeliveryRow, earliest: Date, latest = earliest): boolean {
+  return (
+    !!d.firstAttemptAt &&
+    latest.getTime() + MAX_PUSH_TIMEOUT_MS < d.firstAttemptAt.getTime() + RETRY_KEY_VALIDITY_MS &&
+    latest < d.expiresAt &&
+    d.quotaMonth !== null &&
+    unambiguousQuotaMonth(earliest, latest) === d.quotaMonth
+  );
+}
 /** Statuses whose cost counts against a live-test cap (conservative). */
 const LIVE_COUNTED: DeliveryStatus[] = [
+  'CLAIMED',
   'SENDING',
   'ACCEPTED',
   'DELIVERY_UNCERTAIN',
@@ -222,7 +253,12 @@ export class NotificationEngine {
     }
     if (control.state !== 'RUNNING' || opts.stopping?.()) return r;
     const claimBounds = this.dispatchBounds(this.now());
-    if (!claimBounds) return r;
+    if (
+      !claimBounds ||
+      (this.config.mode === 'LIVE_TEST' &&
+        !unambiguousQuotaMonth(claimBounds.earliest, claimBounds.latest))
+    )
+      return r;
     const claimed = await this.store.claimDeliveries({
       now: claimBounds.earliest,
       limit: this.config.batchSize,
@@ -298,18 +334,26 @@ export class NotificationEngine {
       }
       // SENDING: the request may have reached LINE. Charge it conservatively, then retry with
       // the same retry key while it is still timely; otherwise the outcome stays uncertain.
-      const retryable =
-        now.getTime() < d.expiresAt.getTime() &&
-        now.getTime() - (d.firstAttemptAt ?? now).getTime() < RETRY_KEY_VALIDITY_MS;
       const ok = await retryWriteConflict(this.store, async (tx) => {
         const m = await this.lockFor(tx, d, now);
+        const current = await tx.getDelivery(d.id, true);
+        if (
+          !current ||
+          current.status !== 'SENDING' ||
+          current.leaseOwner !== d.leaseOwner ||
+          !current.leaseUntil ||
+          current.leaseUntil > now
+        )
+          return false;
+        const invalidated = INVALIDATED_DURING_SEND.has(current.reasonCode ?? '');
+        const retryable = !invalidated && canRetryInMonth(d, now);
         const row = await tx.updateDelivery(
           d.id,
           { statuses: ['SENDING'], leaseOwner: d.leaseOwner },
           {
             status: retryable ? 'RETRY_PENDING' : 'DELIVERY_UNCERTAIN',
             maybeSent: true,
-            reasonCode: 'lease-expired',
+            reasonCode: invalidated ? current.reasonCode : 'lease-expired',
             nextAttemptAt: now,
             leaseOwner: null,
             leaseUntil: null,
@@ -319,7 +363,7 @@ export class NotificationEngine {
           },
         );
         if (!row) return false;
-        await this.settleQuota(tx, d, 'maybe-sent', now, m);
+        await this.settleQuota(tx, d, d.maybeSent ? 'not-sent' : 'maybe-sent', now, m);
         return true;
       });
       if (ok) n += 1;
@@ -560,23 +604,42 @@ export class NotificationEngine {
       });
 
     // Reserve quota and move to SENDING atomically (month row lock serializes all workers).
-    const month = quotaMonthKey(now);
-    if (quotaMonthKey(bounds.earliest) !== month || quotaMonthKey(bounds.latest) !== month) {
+    const month = unambiguousQuotaMonth(bounds.earliest, bounds.latest);
+    if (d.firstAttemptAt && !canRetryInMonth(d, bounds.earliest, bounds.latest))
+      return this.finish(d, ['CLAIMED'], d.maybeSent ? 'DELIVERY_UNCERTAIN' : 'EXPIRED', {
+        ...kindFix,
+        reasonCode: 'retry-key-expired',
+      });
+    if (!month) {
       await this.release(d);
       return 'released';
     }
+    if (d.maybeSent && cost !== d.estimatedCost)
+      return this.finish(d, ['CLAIMED'], 'DELIVERY_UNCERTAIN', {
+        ...kindFix,
+        reasonCode: 'group-cost-changed',
+      });
+    const reservationCost = d.maybeSent ? 0 : cost;
     const reservation = await retryWriteConflict(this.store, async (tx) => {
       const gate = await tx.getControl(true);
       if (gate?.state !== 'RUNNING' || gate.version !== control.version)
         return { ok: false as const, reason: 'control-changed' as const };
       const m = await tx.lockQuotaMonth(month, now);
-      const used = await tx.sumLiveSessionCost(live.session, LIVE_COUNTED);
+      const used = await tx.sumLiveSessionCost(live.session, LIVE_COUNTED, d.id);
       if (used + (cost as number) > live.cap)
         return { ok: false as const, reason: 'live-test-cap-reached' as const };
-      const q = decideQuota(m, cost as number, now, {
-        maxAgeMs: this.config.quotaMaxAgeMs,
-        safetyReserve: this.config.quotaSafetyReserve,
-      });
+      const q = decideQuota(
+        {
+          ...m,
+          committedSinceRead: Math.max(m.committedSinceRead, m.committedTotal),
+        },
+        reservationCost,
+        now,
+        {
+          maxAgeMs: this.config.quotaMaxAgeMs,
+          safetyReserve: this.config.quotaSafetyReserve,
+        },
+      );
       if (!q.ok) return { ok: false as const, reason: q.reason };
       const row = await tx.updateDelivery(
         d.id,
@@ -589,7 +652,7 @@ export class NotificationEngine {
           firstAttemptAt: d.firstAttemptAt ?? now,
           leaseUntil: new Date(now.getTime() + this.config.leaseMs),
           estimatedCost: cost,
-          reservedCost: cost as number,
+          reservedCost: reservationCost,
           quotaMonth: month,
           mode: 'LIVE_TEST',
           liveSession: live.session,
@@ -597,7 +660,7 @@ export class NotificationEngine {
         },
       );
       if (!row) return { ok: false as const, reason: 'lost-lease' as const };
-      await tx.updateQuotaMonth(month, { reserved: m.reserved + (cost as number), updatedAt: now });
+      await tx.updateQuotaMonth(month, { reserved: m.reserved + reservationCost, updatedAt: now });
       return { ok: true as const, row };
     });
     if (!reservation.ok) {
@@ -617,62 +680,138 @@ export class NotificationEngine {
     }
     const sending = reservation.row;
 
-    // Recheck after provider reads and quota reservation, which can both block.
-    const finalControl = await readControl(this.store, this.now());
-    const latestEligibility = await evaluateDelivery(this.store, d, this.now(), finalControl);
-    const current = await this.store.getDelivery(d.id);
-    const latestControl = await readControl(this.store, this.now());
-    const final = this.dispatchBounds(this.now());
-    if (
-      !final ||
-      stopping?.() ||
-      latestControl.state !== 'RUNNING' ||
-      latestControl.version !== finalControl.version ||
-      current?.status !== 'SENDING' ||
-      current.leaseOwner !== this.config.workerId ||
-      !current.leaseUntil ||
-      current.leaseUntil <= final.latest ||
-      final.earliest < d.fireAt ||
-      final.latest > d.expiresAt ||
-      final.latest >= live.until ||
-      quotaMonthKey(final.earliest) !== month ||
-      quotaMonthKey(final.latest) !== month ||
-      !latestEligibility.eligible ||
-      latestEligibility.ctx.bundle.appointment.version !== ctx.bundle.appointment.version ||
-      latestEligibility.ctx.policy !== ctx.policy ||
-      latestEligibility.ctx.destination.lineTargetId !== ctx.destination.lineTargetId
-    ) {
-      await retryWriteConflict(this.store, async (tx) => {
+    // Hold authorization rows through transport initiation. Await the network only after
+    // releasing the database locks, so an in-flight provider request can finish independently.
+    let push: Promise<PushOutcome> | undefined;
+    let eligibilityFailure: { status: DeliveryStatus; reason: string } | undefined;
+    try {
+      await this.store.transaction(async (tx) => {
+        const latestControl = await tx.getControl(true);
+        if (
+          !latestControl ||
+          latestControl.state !== 'RUNNING' ||
+          latestControl.version !== control.version
+        )
+          return;
+        const users = new Set([ctx.bundle.appointment.createdByUserId]);
+        if (ctx.recipient) users.add(ctx.recipient.id);
+        for (const id of [...users].sort()) await tx.getUser(id, true);
+        const ledger = await tx.lockQuotaMonth(month, this.now());
+        await tx.lockDeliveryContext(d.appointmentId, ctx.workspace.id, d.destinationId);
+        const current = await tx.getDelivery(d.id, true);
+        if (current?.status !== 'SENDING' || current.leaseOwner !== this.config.workerId) return;
+        if (INVALIDATED_DURING_SEND.has(current.reasonCode ?? '')) {
+          eligibilityFailure = { status: 'SUPPRESSED', reason: current.reasonCode as string };
+          return;
+        }
+        const checkAt = this.dispatchBounds(this.now());
+        if (!checkAt) return;
+        const latest = await evaluateDelivery(tx, d, checkAt.earliest, latestControl);
+        if (!latest.eligible) {
+          if (latest.reason !== 'not-due')
+            eligibilityFailure = { status: latest.status, reason: latest.reason };
+          return;
+        }
+        if (
+          latest.ctx.creatorAuthzVersion !== ctx.creatorAuthzVersion ||
+          latest.ctx.recipient?.authzVersion !== ctx.recipient?.authzVersion
+        ) {
+          eligibilityFailure = { status: 'SUPPRESSED', reason: 'authorization-changed' };
+          return;
+        }
+        const final = this.dispatchBounds(this.now());
+        if (
+          final &&
+          !decideQuota(
+            {
+              ...ledger,
+              reserved: Math.max(0, ledger.reserved - sending.reservedCost),
+              committedSinceRead: Math.max(ledger.committedSinceRead, ledger.committedTotal),
+            },
+            sending.reservedCost,
+            final.latest,
+            {
+              maxAgeMs: this.config.quotaMaxAgeMs,
+              safetyReserve: this.config.quotaSafetyReserve,
+            },
+          ).ok
+        )
+          return;
+        if (
+          !final ||
+          stopping?.() ||
+          !current.leaseUntil ||
+          current.leaseUntil <= final.latest ||
+          final.earliest < d.fireAt ||
+          final.latest >= d.expiresAt ||
+          final.latest >= live.until ||
+          unambiguousQuotaMonth(final.earliest, new Date(+final.latest + MAX_PUSH_TIMEOUT_MS)) !==
+            month ||
+          (d.firstAttemptAt !== null && !canRetryInMonth(d, final.earliest, final.latest)) ||
+          latest.ctx.bundle.appointment.version !== ctx.bundle.appointment.version ||
+          latest.ctx.policy !== ctx.policy ||
+          latest.ctx.destination.lineTargetId !== ctx.destination.lineTargetId
+        )
+          return;
+        push = this.send(ctx, built.message, d.retryKey);
+      });
+    } catch (error) {
+      // A failed transaction cannot justify sending again once transport has been initiated.
+      if (!push) throw error;
+    }
+    if (!push) {
+      return retryWriteConflict(this.store, async (tx) => {
         const m = await this.lockFor(tx, sending, this.now());
+        const current = await tx.getDelivery(d.id, true);
+        if (!current || current.status !== 'SENDING' || current.leaseOwner !== this.config.workerId)
+          return 'released';
+        const failure = INVALIDATED_DURING_SEND.has(current.reasonCode ?? '')
+          ? { status: 'SUPPRESSED' as const, reason: current.reasonCode }
+          : eligibilityFailure;
+        const status = failure
+          ? d.maybeSent
+            ? 'DELIVERY_UNCERTAIN'
+            : failure.status
+          : d.attempts === 0
+            ? 'PENDING'
+            : 'RETRY_PENDING';
         const back = await tx.updateDelivery(
           d.id,
           { statuses: ['SENDING'], leaseOwner: this.config.workerId },
           {
-            status: d.attempts === 0 ? 'PENDING' : 'RETRY_PENDING',
+            status,
             attempts: d.attempts,
             firstAttemptAt: d.firstAttemptAt,
             reservedCost: 0,
             estimatedCost: d.estimatedCost,
+            quotaMonth: d.quotaMonth,
             liveSession: d.liveSession,
             leaseOwner: null,
             leaseUntil: null,
             updatedAt: this.now(),
+            ...(failure ? { reasonCode: failure.reason, completedAt: this.now() } : {}),
           },
         );
         if (back) await this.settleQuota(tx, sending, 'not-sent', this.now(), m);
+        return failure && back ? status : 'released';
       });
-      return 'released';
     }
+    return this.record(sending, await push);
+  }
 
-    let outcome: PushOutcome;
+  private async send(
+    ctx: EligibleContext,
+    message: unknown,
+    retryKey: string,
+  ): Promise<PushOutcome> {
     try {
-      outcome = await (this.deps.pusher as LinePusher).push({
+      return await (this.deps.pusher as LinePusher).push({
         to: ctx.destination.lineTargetId,
-        messages: [built.message],
-        retryKey: d.retryKey,
+        messages: [message],
+        retryKey,
       });
     } catch {
-      outcome = {
+      return {
         kind: 'retryable',
         status: null,
         reason: 'provider-network',
@@ -680,7 +819,6 @@ export class NotificationEngine {
         retryAfterMs: null,
       };
     }
-    return this.record(sending, outcome);
   }
 
   private async record(d: DeliveryRow, outcome: PushOutcome): Promise<DeliveryStatus> {
@@ -688,6 +826,10 @@ export class NotificationEngine {
     const from: DeliveryStatus[] = ['SENDING'];
     return retryWriteConflict(this.store, async (tx) => {
       const m = await this.lockFor(tx, d, now);
+      const current = await tx.getDelivery(d.id, true);
+      if (!current || current.status !== 'SENDING' || current.leaseOwner !== this.config.workerId)
+        return current?.status ?? 'DELIVERY_UNCERTAIN';
+      const invalidated = INVALIDATED_DURING_SEND.has(current.reasonCode ?? '');
       const apply = async (status: DeliveryStatus, patch: DeliveryPatch, quota: Settle) => {
         const row = await tx.updateDelivery(
           d.id,
@@ -723,10 +865,10 @@ export class NotificationEngine {
         if (outcome.reason === 'provider-monthly-limit' && m)
           await tx.updateQuotaMonth(m.month, { exhaustedAt: now, updatedAt: now });
         return apply(
-          outcome.reason === 'provider-monthly-limit'
-            ? 'QUOTA_BLOCKED'
-            : d.maybeSent
-              ? 'DELIVERY_UNCERTAIN'
+          d.maybeSent
+            ? 'DELIVERY_UNCERTAIN'
+            : outcome.reason === 'provider-monthly-limit'
+              ? 'QUOTA_BLOCKED'
               : 'FAILED',
           { httpStatus: outcome.status || null, reasonCode: outcome.reason },
           'not-sent',
@@ -748,7 +890,7 @@ export class NotificationEngine {
         this.deps.random,
       );
       const settle: Settle = outcome.sent && !d.maybeSent ? 'maybe-sent' : 'not-sent';
-      if (next)
+      if (!invalidated && next && canRetryInMonth(d, now, next))
         return apply(
           'RETRY_PENDING',
           {
@@ -761,7 +903,11 @@ export class NotificationEngine {
         );
       return apply(
         maybeSent ? 'DELIVERY_UNCERTAIN' : 'FAILED',
-        { maybeSent, httpStatus: outcome.status, reasonCode: outcome.reason },
+        {
+          maybeSent,
+          httpStatus: outcome.status,
+          reasonCode: invalidated ? current.reasonCode : outcome.reason,
+        },
         settle,
       );
     });
@@ -775,7 +921,7 @@ export class NotificationEngine {
    */
   /** Must run as the FIRST statement of a transaction that later settles (MariaDB snapshot rule). */
   private async lockFor(tx: Store, d: DeliveryRow, now: Date): Promise<QuotaMonthRow | null> {
-    return d.quotaMonth && d.reservedCost > 0 ? tx.lockQuotaMonth(d.quotaMonth, now) : null;
+    return d.quotaMonth ? tx.lockQuotaMonth(d.quotaMonth, now) : null;
   }
 
   private async settleQuota(
@@ -839,6 +985,8 @@ export class NotificationEngine {
     const reader = this.deps.reader;
     if (!reader) return 'unavailable';
     const now = this.now();
+    const month = unambiguousQuotaMonth(now, now);
+    if (!month) return 'unavailable';
     let quota;
     let usage;
     try {
@@ -846,38 +994,39 @@ export class NotificationEngine {
     } catch {
       return 'unavailable';
     }
-    const month = quotaMonthKey(now);
-    if (quotaMonthKey(this.now()) !== month) return 'unavailable';
-    await retryWriteConflict(this.store, async (tx) => {
-      await tx.lockQuotaMonth(month, now);
-      // FLOW commits from the last few minutes may not be reflected by LINE yet (approximate,
-      // delayed reporting): keep counting them on top of the provider value.
-      const recent = await tx.sumDeliveryCost({
-        statuses: ['ACCEPTED', 'DELIVERY_UNCERTAIN'],
-        includeAmbiguousRetries: true,
-        since: new Date(now.getTime() - 10 * 60_000),
-      });
+    if (unambiguousQuotaMonth(now, this.now()) !== month) return 'unavailable';
+    if (!Number.isSafeInteger(usage.totalUsage) || usage.totalUsage < 0) return 'unavailable';
+    const refreshed = await retryWriteConflict(this.store, async (tx) => {
+      const m = await tx.lockQuotaMonth(month, now);
+      if (unambiguousQuotaMonth(now, this.now()) !== month) return false;
+      if (m.providerReadAt && m.providerReadAt > now) return true;
+      // Provider reports are approximate and aggregate other sends. Keep the high-water
+      // reading and every local commitment until rollover. A delta cannot prove attribution.
       const limit = quota.type === 'limited' ? (quota.value ?? 0) : null;
+      const used = Math.max(m.providerUsed ?? 0, usage.totalUsage);
       await tx.updateQuotaMonth(month, {
         providerType: quota.type,
         providerLimit: limit,
-        providerUsed: usage.totalUsage,
+        providerUsed: used,
         providerReadAt: now,
-        committedSinceRead: recent.cost,
-        exhaustedAt: limit !== null && usage.totalUsage >= limit ? now : null,
+        committedSinceRead: Math.max(m.committedSinceRead, m.committedTotal),
+        exhaustedAt: m.exhaustedAt ?? (limit !== null && used >= limit ? now : null),
         updatedAt: now,
       });
+      return true;
     });
+    if (!refreshed) return 'unavailable';
     this.lastProviderSuccessAt = now;
     return 'ok';
   }
 
   // ───────────────────────── dry-run plan (read-only)
 
-  async plan(windowMs: number): Promise<PlanEntry[]> {
+  async plan(windowMs: number, scope?: AppointmentViewScope): Promise<PlanEntry[]> {
     const now = this.now();
     const control = await readControl(this.store, now);
     const due = await this.store.listDueReminders({
+      ...(scope ? { scope } : {}),
       fireFrom: now,
       fireTo: new Date(now.getTime() + windowMs),
       limit: 500,

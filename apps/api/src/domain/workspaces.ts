@@ -17,7 +17,7 @@ import type {
 } from '../store/types.js';
 import { audit } from './audit.js';
 import { ensureMember } from './identity.js';
-import { type Actor, canGlobal, canInWorkspace } from './policy.js';
+import { type Actor, canGlobal, canInWorkspace, lockAuthorizationTarget } from './policy.js';
 
 export const WORKSPACE_NAME_MAX = 80;
 
@@ -143,7 +143,7 @@ export class WorkspaceService {
     if (!canInWorkspace(actor, 'members.manage', workspaceId)) throw notFound();
     const now = this.clock();
     return this.store.transaction(async (tx) => {
-      const target = await tx.getUser(userId);
+      const target = await lockAuthorizationTarget(tx, actor, userId);
       if (!target || target.status !== 'ACTIVE') throw badRequest('USER_NOT_ACTIVE');
       const m = await ensureMember(tx, workspaceId, userId, role, actor.user.id, now);
       await tx.updateUser(userId, {}, { now, bumpAuthz: true });
@@ -169,12 +169,14 @@ export class WorkspaceService {
     if (!canInWorkspace(actor, 'members.manage', workspaceId)) throw notFound();
     const now = this.clock();
     return this.store.transaction(async (tx) => {
+      if ((await lockAuthorizationTarget(tx, actor, userId))?.status !== 'ACTIVE') throw notFound();
       const current = await tx.getMember(workspaceId, userId);
       if (!current || current.status !== 'ACTIVE') throw notFound();
       if (current.role === 'ADMIN' && role !== 'ADMIN')
         await this.assertAdminRemains(tx, workspaceId, userId);
       const m = await tx.updateMember(workspaceId, userId, { role }, now);
       if (!m) throw notFound();
+      if (role === 'VIEWER') await removeViewerGroupDeliveryAccess(tx, workspaceId, userId, now);
       await tx.updateUser(userId, {}, { now, bumpAuthz: true });
       await audit(tx, {
         actorUserId: actor.user.id,
@@ -195,6 +197,7 @@ export class WorkspaceService {
       throw notFound();
     const now = this.clock();
     await this.store.transaction(async (tx) => {
+      await lockAuthorizationTarget(tx, actor, userId);
       const current = await tx.getMember(workspaceId, userId);
       if (!current || current.status !== 'ACTIVE') throw notFound();
       if (current.role === 'ADMIN') await this.assertAdminRemains(tx, workspaceId, userId);
@@ -231,4 +234,7 @@ export class WorkspaceService {
     if (!updated || updated.status !== 'ACTIVE') throw notFound();
   }
 }
-import { removeWorkspaceDeliveryAccess } from '../notifications/reconcile.js';
+import {
+  removeViewerGroupDeliveryAccess,
+  removeWorkspaceDeliveryAccess,
+} from '../notifications/reconcile.js';

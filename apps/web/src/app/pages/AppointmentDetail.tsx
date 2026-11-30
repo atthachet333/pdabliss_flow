@@ -32,6 +32,12 @@ import {
 } from '../extras';
 import { Confirm, KeyValue, Loaded, Page } from '../ui';
 
+const BILL_EVENT_TEXT: Partial<Record<string, string>> = {
+  CREATED: 'สร้างบิล',
+  RESCHEDULED: 'เปลี่ยนวันครบกำหนด',
+  CANCELLED: 'ยกเลิกบิล',
+};
+
 const EVENT_TEXT: Record<string, string> = {
   CREATED: 'สร้างนัดหมาย',
   UPDATED: 'แก้ไขรายละเอียด',
@@ -59,6 +65,7 @@ export function AppointmentDetailPage() {
       <Loaded load={load}>
         {(a) => {
           const cancelled = a.status === 'CANCELLED';
+          const bill = a.kind === 'BILL';
           const date = formatThaiLocalDate(a.startDate).long;
           const paid = a.bill?.paymentStatus === 'PAID';
           return (
@@ -252,7 +259,11 @@ export function AppointmentDetailPage() {
                   <ol className="timeline">
                     {ev.items.map((e, i) => (
                       <li key={i}>
-                        <span className="f-name">{EVENT_TEXT[e.type] ?? e.type}</span>
+                        <span className="f-name">
+                          {(bill ? BILL_EVENT_TEXT[e.type] : undefined) ??
+                            EVENT_TEXT[e.type] ??
+                            e.type}
+                        </span>
                         <span className="f-hint f-num">
                           {fireText(e.at)}
                           {e.actor ? ` · ${e.actor}` : ''}
@@ -266,7 +277,13 @@ export function AppointmentDetailPage() {
               <Confirm
                 open={confirm}
                 title={
-                  a.series ? 'ยกเลิกรายการทำซ้ำ?' : a.kind === 'BILL' ? 'ยกเลิกบิลนี้?' : 'ยกเลิกนัดหมายนี้?'
+                  a.series
+                    ? bill
+                      ? 'ยกเลิกบิลทำซ้ำ?'
+                      : 'ยกเลิกรายการทำซ้ำ?'
+                    : bill
+                      ? 'ยกเลิกบิลนี้?'
+                      : 'ยกเลิกนัดหมายนี้?'
                 }
                 body={
                   <p>
@@ -285,13 +302,15 @@ export function AppointmentDetailPage() {
                   );
                   if (!r) return;
                   setConfirm(false);
-                  toast('ยกเลิกแล้ว', 'info');
+                  toast(bill ? 'ยกเลิกบิลแล้ว' : 'ยกเลิกแล้ว', 'info');
                   load.reload();
                   events.reload();
                   navigate(`/appointments/${a.id}`, { replace: true });
                 }}
               >
-                {a.series ? <ScopeChooser value={scope} onChange={setScope} verb="ยกเลิก" /> : null}
+                {a.series ? (
+                  <ScopeChooser value={scope} onChange={setScope} verb="ยกเลิก" bill={bill} />
+                ) : null}
               </Confirm>
               <Confirm
                 open={pay !== null}

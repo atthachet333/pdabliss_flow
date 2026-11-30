@@ -624,7 +624,7 @@ describe('FlowApiClient: HTTP 429', () => {
 describe('EP02 consolidated — re-authentication for sensitive administration', () => {
   it('re-verifies a fresh LIFF ID token with the server (new session), no password', async () => {
     const l = fakeLiff({ inClient: true });
-    const a = fakeApi({ session: APPROVED });
+    const a = fakeApi({ session: APPROVED, exchange: { ...APPROVED, recentLineLogin: true } });
     const { c } = controller(l.liff, a.api);
     await c.start();
     assert.equal(await c.reauthenticate('/admin/users'), 'ok');
@@ -653,6 +653,20 @@ describe('EP02 consolidated — re-authentication for sensitive administration',
     await c2.start();
     await c2.reauthenticate('//evil.example/admin');
     assert.ok(l2.calls.includes('login:https://flow-test.example/'));
+  });
+
+  it('a consumed but valid LINE token needs a fresh proof and never retries a privileged action', async () => {
+    for (const inClient of [true, false]) {
+      const l = fakeLiff({ inClient });
+      const a = fakeApi({ session: APPROVED, exchange: { ...APPROVED, recentLineLogin: false } });
+      const { c } = controller(l.liff, a.api);
+      await c.start();
+      assert.equal(
+        await c.reauthenticate('/admin/users'),
+        inClient ? 'unavailable' : 'redirecting',
+      );
+      assert.equal(l.calls.includes('login:https://flow-test.example/admin/users'), !inClient);
+    }
   });
 
   it('a server refusal of the fresh token is reported, never treated as success', async () => {

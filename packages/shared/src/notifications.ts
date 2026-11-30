@@ -27,6 +27,17 @@ export const DELIVERY_STATUSES = [
   'DELIVERY_UNCERTAIN',
 ] as const;
 export type DeliveryStatus = (typeof DELIVERY_STATUSES)[number];
+export const DELIVERY_STATUS_GROUPS = {
+  IN_PROGRESS: ['PENDING', 'CLAIMED', 'SENDING'],
+  NEEDS_REVIEW: ['FAILED', 'DELIVERY_UNCERTAIN'],
+  NOT_SENT: ['SUPPRESSED', 'CANCELLED', 'QUOTA_BLOCKED'],
+} as const satisfies Record<string, readonly DeliveryStatus[]>;
+export type DeliveryStatusGroup = keyof typeof DELIVERY_STATUS_GROUPS;
+export const DELIVERY_STATUS_GROUP_LABEL_TH: Record<DeliveryStatusGroup, string> = {
+  IN_PROGRESS: 'รอส่งหรือกำลังส่ง',
+  NEEDS_REVIEW: 'ส่งไม่สำเร็จหรือไม่ทราบผล',
+  NOT_SENT: 'ระงับ ยกเลิก หรือติดโควตา',
+};
 
 export const ACTIVE_DELIVERY_STATUSES: readonly DeliveryStatus[] = [
   'PENDING',
@@ -83,6 +94,8 @@ export const DELIVERY_REASONS = [
   'quota-unavailable',
   'quota-stale',
   'group-cost-unknown',
+  'group-cost-changed',
+  'authorization-changed',
   'group-not-enabled',
   // provider / transport
   'provider-rejected',
@@ -309,6 +322,8 @@ export const DELIVERY_REASON_LABEL_TH: Partial<Record<DeliveryReason, string>> =
   'quota-unavailable': 'อ่านโควตาไม่ได้',
   'quota-stale': 'ข้อมูลโควตาไม่เป็นปัจจุบัน',
   'group-cost-unknown': 'ไม่ทราบจำนวนสมาชิกกลุ่ม',
+  'group-cost-changed': 'จำนวนสมาชิกกลุ่มเปลี่ยนระหว่างรอตรวจสอบผลส่ง',
+  'authorization-changed': 'สิทธิ์ของผู้สร้างหรือผู้รับเปลี่ยนก่อนส่ง',
   'group-not-enabled': 'ยังไม่ได้เปิดการส่งเข้ากลุ่ม LINE',
   'provider-rejected': 'LINE ปฏิเสธคำขอ',
   'provider-monthly-limit': 'LINE แจ้งโควตาเต็ม',

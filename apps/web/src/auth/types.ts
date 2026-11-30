@@ -32,6 +32,7 @@ export type SignedIn = {
   state: 'approved' | LimitedAccount | 'account-revoked';
   user: SessionUser;
   expiresAt: string;
+  recentLineLogin?: boolean;
 };
 
 export type SessionResult = SignedIn | { state: 'unauthenticated' | 'expired' | 'revoked' };

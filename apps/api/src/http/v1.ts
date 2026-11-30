@@ -13,6 +13,8 @@ import {
   type ReminderRuleDto,
   DEFAULT_REMINDER_RULES,
   DELIVERY_STATUSES,
+  DELIVERY_STATUS_GROUPS,
+  type DeliveryStatusGroup,
   addDaysToLocalDate,
   appointmentInputSchema,
   zonedLocalToUtc,
@@ -35,7 +37,11 @@ import { safeEqual } from '../auth/persistent.js';
 import type { AppointmentService } from '../domain/appointments.js';
 import type { DestinationService } from '../domain/destinations.js';
 import type { IdentityService } from '../domain/identity.js';
-import { maskLineId, type OperationsService } from '../domain/operations.js';
+import {
+  maskLineId,
+  SECURITY_AUDIT_EXCLUDED_TYPES,
+  type OperationsService,
+} from '../domain/operations.js';
 import {
   DEFAULT_INVITATION_HOURS,
   type InvitationService,
@@ -755,7 +761,12 @@ export function registerV1Routes(app: FastifyInstance, deps: V1Deps): void {
         const { actor } = await operations(request);
         const q = parse(
           pageQuery.extend({
-            status: z.enum(DELIVERY_STATUSES).optional(),
+            status: z
+              .enum([
+                ...DELIVERY_STATUSES,
+                ...(Object.keys(DELIVERY_STATUS_GROUPS) as DeliveryStatusGroup[]),
+              ])
+              .optional(),
             from: dateStr.optional(),
             to: dateStr.optional(),
           }),
@@ -765,7 +776,14 @@ export function registerV1Routes(app: FastifyInstance, deps: V1Deps): void {
         return ok(
           reply,
           await deps.operations.notificationAdmin.deliveries(actor, {
-            ...(q.status ? { status: q.status } : {}),
+            ...(q.status
+              ? {
+                  statuses:
+                    q.status in DELIVERY_STATUS_GROUPS
+                      ? [...DELIVERY_STATUS_GROUPS[q.status as DeliveryStatusGroup]]
+                      : [q.status as (typeof DELIVERY_STATUSES)[number]],
+                }
+              : {}),
             ...(q.from ? { from: zonedLocalToUtc(q.from, '00:00', 'Asia/Bangkok') } : {}),
             ...(q.to
               ? {
@@ -1223,7 +1241,7 @@ export function registerV1Routes(app: FastifyInstance, deps: V1Deps): void {
         if (!canGlobal(actor, 'audit.view')) throw notFound();
         const q = parse(pageQuery, request.query);
         const rows = await store.listAudit({
-          excludeResourceTypes: ['appointment', 'appointment_series'],
+          excludeResourceTypes: SECURITY_AUDIT_EXCLUDED_TYPES,
           limit: q.limit + 1,
           offset: q.offset,
         });

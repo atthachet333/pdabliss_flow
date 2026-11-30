@@ -54,6 +54,16 @@ describe('LINE push client (EP03, mocked — never contacts LINE)', () => {
         jsonResponse(400, { message: 'Failed to send messages' }),
         { kind: 'rejected', status: 400, reason: 'provider-rejected' },
       ],
+      [
+        jsonResponse(409, {}),
+        {
+          kind: 'retryable',
+          status: 409,
+          reason: 'provider-invalid-response',
+          sent: true,
+          retryAfterMs: null,
+        },
+      ],
       [jsonResponse(401, {}), { kind: 'rejected', status: 401, reason: 'provider-unauthorized' }],
       [
         jsonResponse(429, { message: 'You have reached your monthly limit.' }),
@@ -99,7 +109,7 @@ describe('LINE push client (EP03, mocked — never contacts LINE)', () => {
           kind: 'retryable',
           status: null,
           reason: 'provider-network',
-          sent: false,
+          sent: true,
           retryAfterMs: null,
         },
       ],

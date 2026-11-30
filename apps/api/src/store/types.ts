@@ -359,6 +359,11 @@ export type DeliveryPatch = Partial<
   Omit<DeliveryRow, 'id' | 'dedupeKey' | 'appointmentId' | 'destinationId' | 'fireAt' | 'createdAt'>
 >;
 
+export interface AppointmentViewScope {
+  viewerUserId: string;
+  workspaceIds: string[];
+}
+
 export interface DeliveryQuery {
   statuses?: DeliveryStatus[];
   fireFrom?: Date;
@@ -371,8 +376,11 @@ export interface DeliveryQuery {
   offset?: number;
 }
 
-export type DeliverySuppressionScope = ({ destinationId: string } | { creatorId: string }) & {
+export type DeliverySuppressionScope = (
+  { destinationId: string; creatorId?: string } | { creatorId: string; destinationId?: string }
+) & {
   workspaceId?: string;
+  destinationKind?: DestinationKind;
 };
 
 export interface ControlRow {
@@ -481,7 +489,7 @@ export interface Store {
   getIdentityByUserId(userId: string): Promise<LineIdentityRow | null>;
   createUserWithIdentity(user: UserRow, identity: LineIdentityRow): Promise<void>;
   updateIdentityVerifiedAt(userId: string, at: Date): Promise<void>;
-  getUser(id: string): Promise<UserRow | null>;
+  getUser(id: string, lock?: boolean): Promise<UserRow | null>;
   getUsers(ids: string[]): Promise<UserRow[]>;
   /** Conditional on authzVersion when given; bumps authzVersion when bumpAuthz. Returns updated row or null. */
   updateUser(
@@ -503,6 +511,7 @@ export interface Store {
 
   // sessions
   createSession(row: SessionRow): Promise<void>;
+  wasLineProofObserved(userId: string, issuedAt: Date): Promise<boolean>;
   getSessionByKeyHash(keyHash: Uint8Array): Promise<SessionRow | null>;
   touchSession(id: string, at: Date): Promise<void>;
   /** Ends an open session; returns false if it was already ended. */
@@ -654,7 +663,9 @@ export interface Store {
   listSeriesNeedingExtension(before: string, limit: number): Promise<SeriesRow[]>;
 
   // operations (Platform Administration Center; callers redact)
+  visibleAppointmentIds(scope: AppointmentViewScope): Promise<string[]>;
   listReminderActivity(q: {
+    scope?: AppointmentViewScope;
     fireFrom: Date;
     fireTo: Date;
     statuses?: ReminderStatus[];
@@ -663,17 +674,19 @@ export interface Store {
     offset?: number;
   }): Promise<ReminderActivityRow[]>;
   countReminderRules(q: {
+    scope?: AppointmentViewScope;
     statuses?: ReminderStatus[];
     fireFrom?: Date;
     fireTo?: Date;
   }): Promise<Partial<Record<ReminderStatus, number>>>;
-  countAudit(q: { since: Date }): Promise<number>;
+  countAudit(q: { since: Date; excludeResourceTypes?: string[] }): Promise<number>;
   listIdentities(userIds: string[]): Promise<LineIdentityRow[]>;
   countOpenSessions(userId: string, now: Date): Promise<number>;
 
   // ───────── EP03 notification engine
   /** SCHEDULED rules with fireAt in [fireFrom, fireTo], earliest first (bounded). */
   listDueReminders(q: {
+    scope?: AppointmentViewScope;
     fireFrom: Date;
     fireTo: Date;
     /** Keyset cursor: rows strictly after (fireAt, id). */
@@ -682,14 +695,19 @@ export interface Store {
   }): Promise<DueReminderRow[]>;
   /** Inserts deliveries, silently skipping rows whose dedupeKey already exists. Returns inserted. */
   insertDeliveries(rows: DeliveryRow[]): Promise<number>;
-  getDelivery(id: string): Promise<DeliveryRow | null>;
+  lockDeliveryContext(
+    appointmentId: string,
+    workspaceId: string,
+    destinationId: string,
+  ): Promise<void>;
+  getDelivery(id: string, lock?: boolean): Promise<DeliveryRow | null>;
   listDeliveries(q: DeliveryQuery): Promise<DeliveryRow[]>;
   suppressDeliveries(scope: DeliverySuppressionScope, reason: string, now: Date): Promise<number>;
   countDeliveries(
     q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
   ): Promise<Partial<Record<DeliveryStatus, number>>>;
   /** Oldest nextAttemptAt among PENDING/RETRY_PENDING rows due before `now`. */
-  oldestDue(now: Date): Promise<Date | null>;
+  oldestDue(now: Date, appointmentIds?: string[]): Promise<Date | null>;
   /**
    * Atomically claims up to `limit` due PENDING/RETRY_PENDING deliveries (MariaDB:
    * SELECT … FOR UPDATE SKIP LOCKED + conditional update). Two workers never claim one row.
@@ -707,13 +725,18 @@ export interface Store {
     patch: DeliveryPatch,
   ): Promise<DeliveryRow | null>;
   /** Sum of estimatedCost for deliveries of a live-test session in the given statuses. */
-  sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[]): Promise<number>;
+  sumLiveSessionCost(
+    liveSession: string,
+    statuses: DeliveryStatus[],
+    excludeId?: string,
+  ): Promise<number>;
   sumDeliveryCost(q: {
     statuses: DeliveryStatus[];
     since: Date;
+    appointmentIds?: string[];
     includeAmbiguousRetries?: boolean;
   }): Promise<{ jobs: number; cost: number }>;
-  lastAcceptedAt(): Promise<Date | null>;
+  lastAcceptedAt(appointmentIds?: string[]): Promise<Date | null>;
 
   getControl(lock?: boolean): Promise<ControlRow | null>;
   /** Creates the control row when missing (idempotent); returns the current row. */

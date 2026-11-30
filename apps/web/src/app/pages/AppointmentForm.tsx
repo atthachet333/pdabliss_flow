@@ -202,23 +202,25 @@ export function AppointmentFormPage({ mode }: { mode: 'create' | 'edit' }) {
   const from = params.get('from');
   const load = useLoad2(mode, id, from, api);
   const writable = me.workspaces.filter((w) => w.role !== 'VIEWER');
+  if (writable.length > 0 && load.data && load.state !== 'error') {
+    const initial = load.data;
+    return (
+      <Form
+        mode={mode}
+        id={id ?? null}
+        initial={initial.draft}
+        version={initial.version}
+        creator={initial.creator}
+        recurring={initial.recurring}
+      />
+    );
+  }
   return (
-    <Page title={mode === 'create' ? 'สร้างนัดหมาย' : 'แก้ไขนัดหมาย'} back={true}>
+    <Page title={mode === 'create' ? 'สร้างรายการ' : 'แก้ไขรายการ'} back={true}>
       {writable.length === 0 ? (
-        <Notice tone="info">คุณมีสิทธิ์ดูอย่างเดียวในทุกกลุ่ม จึงยังสร้างนัดหมายไม่ได้ค่ะ</Notice>
+        <Notice tone="info">คุณมีสิทธิ์ดูอย่างเดียวในทุกกลุ่ม จึงยังสร้างรายการไม่ได้ค่ะ</Notice>
       ) : (
-        <Loaded load={load}>
-          {(initial) => (
-            <Form
-              mode={mode}
-              id={id ?? null}
-              initial={initial.draft}
-              version={initial.version}
-              creator={initial.creator}
-              recurring={initial.recurring}
-            />
-          )}
-        </Loaded>
+        <Loaded load={load}>{() => null}</Loaded>
       )}
     </Page>
   );
@@ -441,6 +443,9 @@ function Form({
       x.contentPolicy === 'FULL' && dests?.find((o) => o.id === x.destinationId)?.kind === 'GROUP',
   );
   const needsSensitiveConfirm = fullToGroup && SENSITIVE.has(d.category);
+  const bill = d.kind === 'BILL';
+  const itemName = bill ? 'บิล' : 'นัดหมาย';
+  const pageTitle = mode === 'create' ? 'สร้าง' + itemName : 'แก้ไข' + itemName;
   const code = errorCode(saveError);
 
   const toggleDest = (o: DestinationOptionDto) => {
@@ -483,7 +488,7 @@ function Form({
     if (!r) return;
     setAskScope(false);
     key.current = newIdempotencyKey();
-    toast(mode === 'create' ? 'บันทึกแล้วค่ะ' : 'บันทึกการแก้ไขแล้วค่ะ');
+    toast((mode === 'create' ? 'บันทึก' : 'บันทึกการแก้ไข') + itemName + 'แล้วค่ะ');
     navigate(`/appointments/${r.appointment.id}`, { replace: true });
   };
 
@@ -497,7 +502,7 @@ function Form({
     }
   };
 
-  return (
+  const form = (
     <form
       ref={formRef}
       className="form"
@@ -670,7 +675,7 @@ function Form({
         <legend className="f-label">ทำซ้ำ</legend>
         {mode === 'edit' && !recurring ? (
           <p className="f-hint">
-            นัดหมายครั้งเดียวเปลี่ยนเป็นแบบทำซ้ำไม่ได้ — ใช้ “ทำซ้ำ” ในหน้ารายละเอียดเพื่อสร้างรายการใหม่
+            {itemName}ครั้งเดียวเปลี่ยนเป็นแบบทำซ้ำไม่ได้ — ใช้ “ทำซ้ำ” ในหน้ารายละเอียดเพื่อสร้างรายการใหม่
           </p>
         ) : (
           <>
@@ -807,7 +812,7 @@ function Form({
       </Field>
 
       <fieldset className="fs">
-        <legend className="f-label">ใครเห็นนัดหมายนี้</legend>
+        <legend className="f-label">ใครเห็น{itemName}นี้</legend>
         <Segmented<Visibility>
           label="การมองเห็น"
           value={d.visibility}
@@ -823,9 +828,9 @@ function Form({
           ) : (
             <Users aria-hidden className="inline-icon" />
           )}{' '}
-          {VISIBILITY_TEXT[d.visibility].hint} · เจ้าของระบบก็มองไม่เห็นนัดหมายส่วนตัวของคุณ
+          {VISIBILITY_TEXT[d.visibility].hint} · เจ้าของระบบก็มองไม่เห็น{itemName}ส่วนตัวของคุณ
         </p>
-        {!creator ? <p className="f-hint">เฉพาะผู้สร้างนัดหมายเปลี่ยนการมองเห็นได้</p> : null}
+        {!creator ? <p className="f-hint">เฉพาะผู้สร้าง{itemName}เปลี่ยนการมองเห็นได้</p> : null}
         {d.visibility === 'SELECTED' && creator ? (
           <div className="pick-list" role="group" aria-label="เลือกสมาชิก">
             {ws ? (
@@ -927,7 +932,7 @@ function Form({
                       ) : null}
                       {sel.contentPolicy === 'FULL' && d.visibility !== 'WORKSPACE' ? (
                         <Notice tone="block">
-                          นัดหมายที่ไม่ได้เปิดให้ทั้งกลุ่มเห็น ส่งรายละเอียดเต็มไปยังกลุ่ม LINE ไม่ได้
+                          {itemName}ที่ไม่ได้เปิดให้ทั้งกลุ่มเห็น ส่งรายละเอียดเต็มไปยังกลุ่ม LINE ไม่ได้
                         </Notice>
                       ) : null}
                     </div>
@@ -945,7 +950,7 @@ function Form({
               onChange={(e) => set('confirmSensitive', e.target.checked)}
             />
             <span>
-              ฉันยืนยันว่าส่งชื่อนัดหมายหมวด “
+              ฉันยืนยันว่าส่งชื่อ{itemName}หมวด “
               {d.category === 'health' ? 'สุขภาพ' : d.category === 'family' ? 'ครอบครัว' : 'ส่วนตัว'}”
               ไปยังกลุ่มได้
             </span>
@@ -1033,12 +1038,12 @@ function Form({
             (rule !== null && nextDates.length === 0)
           }
         >
-          {mode === 'create' ? 'บันทึก' : 'บันทึกการแก้ไข'}
+          {mode === 'create' ? (bill ? 'บันทึกบิล' : 'บันทึก') : bill ? 'บันทึกการแก้ไขบิล' : 'บันทึกการแก้ไข'}
         </Button>
       </div>
       <Confirm
         open={askScope}
-        title="บันทึกการแก้ไขรายการทำซ้ำ"
+        title={bill ? 'บันทึกการแก้ไขบิลทำซ้ำ' : 'บันทึกการแก้ไขรายการทำซ้ำ'}
         confirmLabel="บันทึก"
         busy={saving}
         error={saveError ? errorText(saveError) : null}
@@ -1049,6 +1054,7 @@ function Form({
           value={scope}
           onChange={setScope}
           verb="แก้ไข"
+          bill={bill}
           extra={
             scope === 'THIS' ? (
               <p className="f-hint">
@@ -1059,6 +1065,11 @@ function Form({
         />
       </Confirm>
     </form>
+  );
+  return (
+    <Page title={pageTitle} back={true}>
+      {form}
+    </Page>
   );
 }
 
@@ -1075,6 +1086,7 @@ function ReminderEditor({
   onPreview: (i: number) => void;
   bill: boolean;
 }) {
+  const itemKind = bill ? 'BILL' : 'EVENT';
   const [adding, setAdding] = useState(false);
   const [customTime, setCustomTime] = useState('07:00');
   const [customDay, setCustomDay] = useState(0);
@@ -1117,7 +1129,7 @@ function ReminderEditor({
               className={`rem__item${c && c.status !== 'SCHEDULED' ? ' rem__item--off' : ''}`}
             >
               <span className="rem__label">
-                {reminderLabelTh({ ...r, enabled: r.enabled ?? true })}
+                {reminderLabelTh({ ...r, enabled: r.enabled ?? true }, itemKind)}
               </span>
               <span className="rem__when f-num">
                 {when}
@@ -1135,7 +1147,7 @@ function ReminderEditor({
                 <button
                   type="button"
                   className="icon-btn icon-btn--sm"
-                  aria-label={`ลบ ${reminderLabelTh({ ...r, enabled: true })}`}
+                  aria-label={`ลบ ${reminderLabelTh({ ...r, enabled: true }, itemKind)}`}
                   onClick={() => onChange(rules.filter((_, j) => j !== i))}
                 >
                   <X aria-hidden />
@@ -1164,12 +1176,15 @@ function ReminderEditor({
                     })
                   }
                 >
-                  {reminderLabelTh({
-                    kind: 'CALENDAR',
-                    dayOffset: p.dayOffset,
-                    localTime: p.localTime,
-                    enabled: true,
-                  })}
+                  {reminderLabelTh(
+                    {
+                      kind: 'CALENDAR',
+                      dayOffset: p.dayOffset,
+                      localTime: p.localTime,
+                      enabled: true,
+                    },
+                    itemKind,
+                  )}
                 </button>
               ))}
             </div>
@@ -1217,7 +1232,7 @@ function ReminderEditor({
                   className="f-chip"
                   onClick={() => add({ kind: 'RELATIVE', offsetMinutes: m, enabled: true })}
                 >
-                  {reminderLabelTh({ kind: 'RELATIVE', offsetMinutes: m, enabled: true })}
+                  {reminderLabelTh({ kind: 'RELATIVE', offsetMinutes: m, enabled: true }, itemKind)}
                 </button>
               ))}
             </div>

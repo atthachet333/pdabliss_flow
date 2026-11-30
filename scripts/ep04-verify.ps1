@@ -1,10 +1,16 @@
 #Requires -Version 7.0
 [CmdletBinding()]
-param([string]$PlaywrightModule = $env:FLOW_QA_PLAYWRIGHT, [switch]$Growth)
+param(
+  [string]$PlaywrightModule = $env:FLOW_QA_PLAYWRIGHT,
+  [switch]$Growth,
+  [switch]$Maximum,
+  [ValidatePattern('^ep04(?:-[a-z]+)*$')][string]$EvidenceName = 'ep04'
+)
 
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath (Join-Path $PSScriptRoot '..')
-$evidence = Join-Path (Get-Location) '.qa\ep04'
+$evidence = Join-Path (Get-Location) ".qa\$EvidenceName"
+$env:FLOW_QA_EVIDENCE_DIR = $evidence
 New-Item -ItemType Directory -Path $evidence -Force | Out-Null
 $report = Join-Path $evidence 'quality-gates.txt'
 $hostStart = (Get-Date).ToUniversalTime().ToString('o')
@@ -26,10 +32,10 @@ function Check([string]$Name, [scriptblock]$Action) {
     $global:LASTEXITCODE = 0
     & $Action *> $log
     if ($LASTEXITCODE -ne 0) { throw 'Gate command returned nonzero.' }
-    Result $Name 'PASS' "Logs in .qa/ep04/$Name.log"
+    Result $Name 'PASS' "Logs in .qa/$EvidenceName/$Name.log"
   } catch {
     Add-Content -LiteralPath $log -Value "Gate error type: $($_.Exception.GetType().Name)"
-    Result $Name 'FAIL' "See .qa/ep04/$Name.log"
+    Result $Name 'FAIL' "See .qa/$EvidenceName/$Name.log"
   }
 }
 
@@ -54,7 +60,8 @@ try {
       npm.cmd exec --yes --package=npm@11.21.3 -- npm ls --all
     } finally { Pop-Location }
   }
-  Check 'base-regression' { powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ep03-verify.ps1 -SkipInstall -CheckOnly -EvidenceName ep04-regression }
+  Check 'base-regression' { powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/ep03-verify.ps1 -SkipInstall -CheckOnly -EvidenceName "$EvidenceName-regression" }
+  Check 'rich-menu-artwork-offline' { node apps/api/dist/cli/rich-menu.js validate --image .qa/ep03/rich-menu-candidate.png }
   Check 'worker-recovery-and-shutdown' { node_modules/.bin/tsx.cmd scripts/ep04-worker-stop.ts }
   Check 'browser-fixture-cleanup' { node_modules/.bin/tsx.cmd scripts/ep04-stress.ts cleanup }
   if ($PlaywrightModule) {
@@ -65,6 +72,7 @@ try {
   $beforeSmall = $script:failures
   Check 'stress-small' { node_modules/.bin/tsx.cmd scripts/ep04-stress.ts small }
   if ($Growth -and $script:failures -eq $beforeSmall) { Check 'stress-growth' { node_modules/.bin/tsx.cmd scripts/ep04-stress.ts growth } }
+  if ($Maximum -and $script:failures -eq $beforeSmall) { Check 'stress-maximum' { node_modules/.bin/tsx.cmd scripts/ep04-stress.ts maximum } }
   if ($script:failures -eq $beforeSmall) {
     Check 'backup-and-isolated-restore' { & scripts/ep04-backup.ps1 -Target test -RestoreDrill }
   } else { Result 'backup-and-isolated-restore' 'BLOCKED' 'A successful synthetic workload is required for the combined gate.' }

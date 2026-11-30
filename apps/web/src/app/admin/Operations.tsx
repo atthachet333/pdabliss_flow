@@ -52,7 +52,7 @@ export function ActivityPage() {
   return (
     <AdminPage
       title="ศูนย์กิจกรรม"
-      intro="ภาพรวมเวลาแจ้งเตือนทั้งระบบ — ไม่แสดงผู้สร้างนัดหมาย แสดงชื่อนัดเฉพาะรายการที่คุณมีสิทธิ์เห็นเนื้อหาอยู่แล้ว รายการอื่นถูกปิดบังโดยเซิร์ฟเวอร์ (ไม่มีชื่อ หมวด จำนวนเงิน หรือผู้รับ และเวลาแสดงเป็นรายชั่วโมง)"
+      intro="เวลาแจ้งเตือนของรายการที่คุณมีสิทธิ์ดู เรียงตามเวลาโดยไม่เปิดเผยผู้สร้างหรือผู้รับส่วนตัว"
     >
       <div className="adm-filters">
         <label className="adm-filter">
@@ -345,15 +345,18 @@ export function QuotaPage() {
                       ? 'หยุด — โควตาไม่พอ'
                       : q.reservations.dispatch === 'quota-stale'
                         ? 'หยุด — ข้อมูลโควตาของ worker เก่าเกิน 15 นาที'
-                        : 'หยุด — worker ยังไม่ได้อ่านโควตาจาก LINE'}
+                        : 'หยุด — worker ยังยืนยันโควตาหรือรอบเดือนไม่ได้'}
                 </dd>
                 <dt>เหลือให้ FLOW ส่งได้ (แบบระมัดระวัง)</dt>
                 <dd className="f-num">
-                  {q.reservations.available ?? (q.type === 'unlimited' ? 'ไม่จำกัด' : '—')}
+                  {q.reservations.available ??
+                    (q.reservations.dispatch === 'allowed' && q.type === 'unlimited'
+                      ? 'ไม่จำกัด'
+                      : '—')}
                 </dd>
                 <dt>กำลังจองไว้ (กำลังส่ง)</dt>
                 <dd className="f-num">{q.reservations.reserved ?? '—'}</dd>
-                <dt>FLOW ส่งหลังการอ่านล่าสุด (นับเผื่อ)</dt>
+                <dt>ยอดส่งของ FLOW ที่กันเผื่อไว้ในรอบนี้</dt>
                 <dd className="f-num">{q.reservations.committedSinceRead ?? '—'}</dd>
                 <dt>LINE รับข้อความจาก FLOW เดือนนี้</dt>
                 <dd className="f-num">

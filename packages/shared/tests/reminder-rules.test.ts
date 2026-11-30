@@ -186,6 +186,9 @@ describe('reminder rules v1 (RELATIVE + CALENDAR)', () => {
     assert.equal(reminderLabelTh(cal(-3, '09:00')), 'ก่อนนัด 3 วัน เวลา 09:00 น.');
     assert.equal(reminderLabelTh(rel(0)), 'เมื่อถึงเวลานัด');
     assert.match(reminderLabelTh(rel(60)), /^ก่อนนัด .*1 ชั่วโมง/);
+    assert.equal(reminderLabelTh(cal(-1, '18:00'), 'BILL'), 'วันก่อนครบกำหนด 18:00 น.');
+    assert.equal(reminderLabelTh(cal(0, '09:00'), 'BILL'), 'เช้าวันครบกำหนด 09:00 น.');
+    assert.equal(reminderLabelTh(rel(0), 'BILL'), 'เมื่อถึงเวลาครบกำหนด');
   });
 
   it('is deterministic and does not mutate its inputs', () => {

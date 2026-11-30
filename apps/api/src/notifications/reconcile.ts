@@ -28,10 +28,28 @@ export async function removeWorkspaceDeliveryAccess(
   const d = await tx.getPrivateDestination(userId);
   if (d)
     await tx.suppressDeliveries({ workspaceId, destinationId: d.id }, 'recipient-inactive', now);
+  await removeWorkspaceGroupGrants(tx, workspaceId, userId);
+}
+
+async function removeWorkspaceGroupGrants(tx: Store, workspaceId: string, userId: string) {
   for (const grant of await tx.listDestinationGrants({ userId })) {
     const group = await tx.getDestination(grant.destinationId);
     if (group?.workspaceId === workspaceId) await tx.deleteDestinationGrant(group.id, userId);
   }
+}
+
+export async function removeViewerGroupDeliveryAccess(
+  tx: Store,
+  workspaceId: string,
+  userId: string,
+  now: Date,
+) {
+  await removeWorkspaceGroupGrants(tx, workspaceId, userId);
+  await tx.suppressDeliveries(
+    { creatorId: userId, workspaceId, destinationKind: 'GROUP' },
+    'destination-not-authorized',
+    now,
+  );
 }
 
 /**

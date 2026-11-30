@@ -98,16 +98,19 @@ export function appointmentAnchor(t: AppointmentTiming): Date {
   );
 }
 
-export function reminderLabelTh(rule: ReminderRuleInput): string {
+export function reminderLabelTh(rule: ReminderRuleInput, kind: 'EVENT' | 'BILL' = 'EVENT'): string {
+  const anchor = kind === 'BILL' ? 'ครบกำหนด' : 'นัด';
   if (rule.kind === 'RELATIVE') {
     const m = rule.offsetMinutes ?? 0;
-    return m === 0 ? 'เมื่อถึงเวลานัด' : `ก่อนนัด ${describeOffsetThai(m).replace(/^ก่อน\s*/, '')}`;
+    return m === 0
+      ? `เมื่อถึงเวลา${anchor}`
+      : `ก่อน${anchor} ${describeOffsetThai(m).replace(/^ก่อน\s*/, '')}`;
   }
   const d = rule.dayOffset ?? 0;
   const time = rule.localTime ?? '--:--';
-  if (d === 0) return Number(time.slice(0, 2)) < 12 ? `เช้าวันนัด ${time} น.` : `วันนัด ${time} น.`;
-  if (d === -1) return `วันก่อนนัด ${time} น.`;
-  return `ก่อนนัด ${-d} วัน เวลา ${time} น.`;
+  if (d === 0) return `${Number(time.slice(0, 2)) < 12 ? 'เช้า' : ''}วัน${anchor} ${time} น.`;
+  if (d === -1) return `วันก่อน${anchor} ${time} น.`;
+  return `ก่อน${anchor} ${-d} วัน เวลา ${time} น.`;
 }
 
 function validate(rule: ReminderRuleInput): ReminderRuleIssue | null {

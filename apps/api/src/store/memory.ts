@@ -21,6 +21,7 @@ import {
   type ControlRow,
   type DeliveryPatch,
   type DeliveryQuery,
+  type AppointmentViewScope,
   type DeliverySuppressionScope,
   type DeliveryRow,
   type DeliveryStatus,
@@ -237,6 +238,11 @@ export class MemoryStore implements Store {
     for (const s of this.s.sessions.values())
       if (hex(s.keyHash) === hex(row.keyHash)) throw new StoreConflictError('session.keyHash');
     this.s.sessions.set(row.id, clone(row));
+  }
+  async wasLineProofObserved(userId: string, issuedAt: Date) {
+    return [...this.s.sessions.values()].some(
+      (row) => row.userId === userId && row.lineAuthenticatedAt?.getTime() === issuedAt.getTime(),
+    );
   }
   async getSessionByKeyHash(keyHash: Uint8Array) {
     const k = hex(keyHash);
@@ -694,7 +700,25 @@ export class MemoryStore implements Store {
   }
 
   // ───────── operations
+  private visibleAppointment(id: string, scope: AppointmentViewScope): boolean {
+    const appointment = this.s.appointments.get(id);
+    if (!appointment || !scope.workspaceIds.includes(appointment.workspaceId)) return false;
+    return (
+      appointment.createdByUserId === scope.viewerUserId ||
+      appointment.visibility === 'WORKSPACE' ||
+      (appointment.visibility === 'SELECTED' &&
+        [...this.s.access.values()].some(
+          (grant) => grant.appointmentId === id && grant.userId === scope.viewerUserId,
+        ))
+    );
+  }
+
+  async visibleAppointmentIds(scope: AppointmentViewScope) {
+    return [...this.s.appointments.keys()].filter((id) => this.visibleAppointment(id, scope));
+  }
+
   async listReminderActivity(q: {
+    scope?: AppointmentViewScope;
     fireFrom: Date;
     fireTo: Date;
     statuses?: ReminderStatus[];
@@ -707,7 +731,11 @@ export class MemoryStore implements Store {
       .filter((r) => !q.statuses || q.statuses.includes(r.status))
       .filter((r) => {
         const a = this.s.appointments.get(r.appointmentId);
-        return !!a && (!q.workspaceIds || q.workspaceIds.includes(a.workspaceId));
+        return (
+          !!a &&
+          (!q.workspaceIds || q.workspaceIds.includes(a.workspaceId)) &&
+          (!q.scope || this.visibleAppointment(a.id, q.scope))
+        );
       })
       .sort(
         (a, b) =>
@@ -719,9 +747,15 @@ export class MemoryStore implements Store {
       bundle: this.bundle(this.s.appointments.get(r.appointmentId) as AppointmentRow),
     }));
   }
-  async countReminderRules(q: { statuses?: ReminderStatus[]; fireFrom?: Date; fireTo?: Date }) {
+  async countReminderRules(q: {
+    scope?: AppointmentViewScope;
+    statuses?: ReminderStatus[];
+    fireFrom?: Date;
+    fireTo?: Date;
+  }) {
     const out: Partial<Record<ReminderStatus, number>> = {};
     for (const r of this.s.rules.values()) {
+      if (q.scope && !this.visibleAppointment(r.appointmentId, q.scope)) continue;
       if (q.statuses && !q.statuses.includes(r.status)) continue;
       if (q.fireFrom && (!r.fireAt || r.fireAt < q.fireFrom)) continue;
       if (q.fireTo && (!r.fireAt || r.fireAt > q.fireTo)) continue;
@@ -729,8 +763,10 @@ export class MemoryStore implements Store {
     }
     return out;
   }
-  async countAudit(q: { since: Date }) {
-    return this.s.audit.filter((a) => a.createdAt >= q.since).length;
+  async countAudit(q: { since: Date; excludeResourceTypes?: string[] }) {
+    return this.s.audit.filter(
+      (a) => a.createdAt >= q.since && !q.excludeResourceTypes?.includes(a.resourceType),
+    ).length;
   }
   async listIdentities(userIds: string[]) {
     return [...this.s.identities.values()].filter((i) => userIds.includes(i.userId)).map(clone);
@@ -883,6 +919,7 @@ export class MemoryStore implements Store {
     return true;
   }
   async listDueReminders(q: {
+    scope?: AppointmentViewScope;
     fireFrom: Date;
     fireTo: Date;
     after?: { fireAt: Date; id: string };
@@ -890,6 +927,7 @@ export class MemoryStore implements Store {
   }): Promise<DueReminderRow[]> {
     const after = q.after;
     return [...this.s.rules.values()]
+      .filter((r) => !q.scope || this.visibleAppointment(r.appointmentId, q.scope))
       .filter(
         (r) =>
           r.status === 'SCHEDULED' && r.fireAt && r.fireAt >= q.fireFrom && r.fireAt <= q.fireTo,
@@ -931,6 +969,9 @@ export class MemoryStore implements Store {
     }
     return n;
   }
+  async lockDeliveryContext() {
+    // The memory store runs without independent database connections.
+  }
   async getDelivery(id: string) {
     const d = this.s.deliveries.get(id);
     return d ? clone(d) : null;
@@ -946,14 +987,21 @@ export class MemoryStore implements Store {
   async suppressDeliveries(scope: DeliverySuppressionScope, reason: string, now: Date) {
     let count = 0;
     for (const d of this.s.deliveries.values()) {
-      if (d.status !== 'PENDING' && d.status !== 'RETRY_PENDING' && d.status !== 'CLAIMED')
-        continue;
+      if (!['PENDING', 'RETRY_PENDING', 'CLAIMED', 'SENDING'].includes(d.status)) continue;
       if (scope.workspaceId && d.workspaceId !== scope.workspaceId) continue;
-      const matches =
-        'destinationId' in scope
-          ? d.destinationId === scope.destinationId
-          : this.s.appointments.get(d.appointmentId)?.createdByUserId === scope.creatorId;
-      if (!matches) continue;
+      if (scope.destinationKind && d.destinationKind !== scope.destinationKind) continue;
+      if (scope.destinationId && d.destinationId !== scope.destinationId) continue;
+      if (
+        scope.creatorId &&
+        this.s.appointments.get(d.appointmentId)?.createdByUserId !== scope.creatorId
+      )
+        continue;
+      if (d.status === 'SENDING') {
+        d.reasonCode = reason;
+        d.updatedAt = now;
+        count += 1;
+        continue;
+      }
       Object.assign(d, {
         status: d.maybeSent ? 'DELIVERY_UNCERTAIN' : 'SUPPRESSED',
         reasonCode: reason,
@@ -974,10 +1022,16 @@ export class MemoryStore implements Store {
       if (this.matchDelivery(d, q)) out[d.status] = (out[d.status] ?? 0) + 1;
     return out;
   }
-  async oldestDue(now: Date) {
+  async oldestDue(now: Date, appointmentIds?: string[]) {
     let min: Date | null = null;
     for (const d of this.s.deliveries.values())
-      if ((d.status === 'PENDING' || d.status === 'RETRY_PENDING') && d.nextAttemptAt <= now)
+      if (
+        this.matchDelivery(d, {
+          statuses: ['PENDING', 'RETRY_PENDING'],
+          dueBefore: now,
+          ...(appointmentIds ? { appointmentIds } : {}),
+        })
+      )
         if (!min || d.nextAttemptAt < min) min = d.nextAttemptAt;
     return min ? new Date(min) : null;
   }
@@ -1010,15 +1064,17 @@ export class MemoryStore implements Store {
     Object.assign(d, clone(patch));
     return clone(d);
   }
-  async sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[]) {
+  async sumLiveSessionCost(liveSession: string, statuses: DeliveryStatus[], excludeId?: string) {
     let n = 0;
     for (const d of this.s.deliveries.values())
-      if (d.liveSession === liveSession && statuses.includes(d.status)) n += d.estimatedCost ?? 0;
+      if (d.liveSession === liveSession && statuses.includes(d.status) && d.id !== excludeId)
+        n += d.estimatedCost ?? 0;
     return n;
   }
   async sumDeliveryCost(q: {
     statuses: DeliveryStatus[];
     since: Date;
+    appointmentIds?: string[];
     includeAmbiguousRetries?: boolean;
   }) {
     let jobs = 0;
@@ -1027,17 +1083,23 @@ export class MemoryStore implements Store {
       if (
         (q.statuses.includes(d.status) ||
           (q.includeAmbiguousRetries && d.status === 'RETRY_PENDING' && d.maybeSent)) &&
-        d.updatedAt >= q.since
+        d.updatedAt >= q.since &&
+        (!q.appointmentIds || q.appointmentIds.includes(d.appointmentId))
       ) {
         jobs += 1;
         cost += d.estimatedCost ?? 0;
       }
     return { jobs, cost };
   }
-  async lastAcceptedAt() {
+  async lastAcceptedAt(appointmentIds?: string[]) {
     let max: Date | null = null;
     for (const d of this.s.deliveries.values())
-      if (d.acceptedAt && (!max || d.acceptedAt > max)) max = d.acceptedAt;
+      if (
+        (!appointmentIds || appointmentIds.includes(d.appointmentId)) &&
+        d.acceptedAt &&
+        (!max || d.acceptedAt > max)
+      )
+        max = d.acceptedAt;
     return max ? new Date(max) : null;
   }
   async getControl() {

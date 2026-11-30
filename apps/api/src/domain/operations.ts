@@ -2,11 +2,9 @@
  * Platform Administration Center read models (EP02 consolidated): dashboard metrics, the
  * Activity Center, LINE quota, LINE friends, health and notification status.
  *
- * Privacy rules enforced HERE (the projection layer), never by the UI:
- *  - No creator identity anywhere in the Activity Center.
- *  - Appointment titles only when the viewer already has content access (canViewAppointment).
- *  - Restricted rows: no title, category, bill amount, notes, location, recipient identity or
- *    recurrence pattern; the reminder time is truncated to the hour; no appointment id.
+ * The query layer selects authorized items before applying admin filters or aggregates.
+ * The projection keeps creator identity, bill amounts, notes, and private recipients out
+ * of the Activity Center and checks appointment visibility again before including titles.
  *  - Masked LINE identifiers only ("U1a2b…9f0e"); never the raw id.
  *  - Unavailable, stale or unconfigured metrics are labelled, never reported as zero.
  *  - Delivery job counts and billable recipient-message counts are never combined.
@@ -27,22 +25,29 @@ import type {
 import {
   addDaysToLocalDate,
   decideQuota,
+  DELIVERY_STATUS_GROUPS,
   quotaMonthKey,
   quotaWarningLevel,
-  toLocalDateString,
   zonedLocalToUtc,
 } from '@flow/shared';
-import { dedupeKey } from '../notifications/engine.js';
+import { dedupeKey, unambiguousQuotaMonth } from '../notifications/engine.js';
 import { NotificationAdminService, safeReason } from './notifications.js';
 import type { Clock } from '../core/context.js';
 import { badRequest } from '../core/context.js';
 import { LineApiError, type LineMessagingReader } from '../line/messaging.js';
 import type { Store, UserRow } from '../store/types.js';
 import type { DestinationService } from './destinations.js';
-import { type Actor, canGlobal, canViewAppointment, isOwner } from './policy.js';
+import {
+  type Actor,
+  appointmentViewScope,
+  canGlobal,
+  canViewAppointment,
+  isOwner,
+} from './policy.js';
 
 const TZ = 'Asia/Bangkok';
 const MAX_ACTIVITY_RANGE_DAYS = 62;
+export const SECURITY_AUDIT_EXCLUDED_TYPES = ['appointment', 'appointment_series'];
 
 export function maskLineId(lineUserId: string): string {
   return lineUserId.length > 9 ? `${lineUserId.slice(0, 5)}…${lineUserId.slice(-4)}` : '…';
@@ -57,7 +62,7 @@ export interface IntegrationFlags {
 export class OperationsService {
   private lastQuota: {
     at: Date;
-    month: string;
+    month: string | null;
     value: Pick<QuotaDto, 'type' | 'limit' | 'used' | 'remaining' | 'percent' | 'warningLevel'>;
   } | null = null;
   private readonly startedAt: Date;
@@ -109,14 +114,20 @@ export class OperationsService {
       '/admin/workspaces',
     );
     m.audit24h = measured(
-      await this.store.countAudit({ since: new Date(now.getTime() - 86_400_000) }),
+      await this.store.countAudit({
+        since: new Date(now.getTime() - 86_400_000),
+        excludeResourceTypes: SECURITY_AUDIT_EXCLUDED_TYPES,
+      }),
       '/admin/audit',
     );
     if (owner) {
+      const scope = appointmentViewScope(actor);
+      const appointmentIds = await this.store.visibleAppointmentIds(scope);
       const g = await this.destinations.counts();
       m.groupsPending = measured(g.pendingGroups, '/admin/groups?status=PENDING');
       m.groupsRegistered = measured(g.activeGroups, '/admin/groups?status=ACTIVE');
       const counts = await this.store.countReminderRules({
+        scope,
         statuses: ['SCHEDULED'],
         fireFrom: now,
         fireTo: new Date(now.getTime() + 7 * 86_400_000),
@@ -125,15 +136,15 @@ export class OperationsService {
         noteTh: 'เวลาแจ้งเตือนที่คำนวณไว้ใน 7 วัน — ยังไม่มีการส่งจริง',
       });
       const since30 = new Date(now.getTime() - 30 * 86_400_000);
-      const dq = await this.store.countDeliveries({ fireFrom: since30 });
+      const dq = await this.store.countDeliveries({ appointmentIds, fireFrom: since30 });
       const dcount = (...st: DeliveryStatus[]) => st.reduce((n, x) => n + (dq[x] ?? 0), 0);
       const flow = {
         source: 'flow' as const,
         noteTh: 'งานส่ง (job) 30 วันล่าสุด — ไม่ใช่จำนวนข้อความที่ถูกนับโควตา',
       };
       m.deliveriesPending = measured(
-        dcount('PENDING', 'CLAIMED', 'SENDING'),
-        '/admin/notifications/deliveries?status=PENDING',
+        dcount(...DELIVERY_STATUS_GROUPS.IN_PROGRESS),
+        '/admin/notifications/deliveries?status=IN_PROGRESS',
         flow,
       );
       m.deliveriesRetry = measured(
@@ -150,13 +161,13 @@ export class OperationsService {
         },
       );
       m.notificationFailures = measured(
-        dcount('FAILED', 'DELIVERY_UNCERTAIN'),
-        '/admin/notifications/deliveries?status=FAILED',
+        dcount(...DELIVERY_STATUS_GROUPS.NEEDS_REVIEW),
+        '/admin/notifications/deliveries?status=NEEDS_REVIEW',
         { ...flow, noteTh: 'ส่งไม่สำเร็จหรือไม่ทราบผล — 30 วันล่าสุด' },
       );
       m.deliveriesSuppressed = measured(
-        dcount('SUPPRESSED', 'CANCELLED', 'QUOTA_BLOCKED'),
-        '/admin/notifications/deliveries?status=SUPPRESSED',
+        dcount(...DELIVERY_STATUS_GROUPS.NOT_SENT),
+        '/admin/notifications/deliveries?status=NOT_SENT',
         flow,
       );
       m.deliveriesExpired = measured(
@@ -248,11 +259,14 @@ export class OperationsService {
     const fireTo = new Date(
       zonedLocalToUtc(addDaysToLocalDate(q.to, 1), '00:00', TZ).getTime() - 1,
     );
+    const scope = appointmentViewScope(actor);
+    const workspaceIds = q.workspaceId ? [q.workspaceId] : undefined;
     const rows = await this.store.listReminderActivity({
+      scope,
       fireFrom,
       fireTo,
       ...(q.status ? { statuses: [q.status] } : {}),
-      ...(q.workspaceId ? { workspaceIds: [q.workspaceId] } : {}),
+      ...(workspaceIds ? { workspaceIds } : {}),
       limit: q.limit + 1,
       offset: q.offset,
     });
@@ -321,7 +335,13 @@ export class OperationsService {
         }),
       };
     });
-    const totals = await this.store.countReminderRules({ fireFrom, fireTo });
+    const totals = await this.store.countReminderRules({
+      fireFrom,
+      fireTo,
+      scope: workspaceIds
+        ? { ...scope, workspaceIds: scope.workspaceIds.filter((id) => workspaceIds.includes(id)) }
+        : scope,
+    });
     return {
       from: q.from,
       to: q.to,
@@ -336,53 +356,35 @@ export class OperationsService {
   // ───────────────────────── LINE quota (read-only; never sends)
 
   /** FLOW's own ledger for the current Bangkok month (reservations + delivery log). */
-  private async ledger(
-    now: Date,
-    provider: {
-      limit: number | null;
-      used: number | null;
-      type: 'limited' | 'unlimited' | null;
-      at: Date | null;
-    },
-  ) {
+  private async ledger(now: Date, appointmentIds: string[]) {
     const month = quotaMonthKey(now);
     const m = await this.store.getQuotaMonth(month);
     const monthStart = zonedLocalToUtc(`${month}-01`, '00:00', TZ);
-    const acc = await this.store.sumDeliveryCost({ statuses: ['ACCEPTED'], since: monthStart });
+    const acc = await this.store.sumDeliveryCost({
+      appointmentIds,
+      statuses: ['ACCEPTED'],
+      since: monthStart,
+    });
     const unc = await this.store.sumDeliveryCost({
+      appointmentIds,
       statuses: ['DELIVERY_UNCERTAIN'],
       since: monthStart,
     });
     const blocked = await this.store.sumDeliveryCost({
+      appointmentIds,
       statuses: ['QUOTA_BLOCKED'],
       since: monthStart,
     });
     const safetyReserve = 0;
-    const effective = m
-      ? {
-          ...m,
-          // Prefer the newer of the worker's stored read and this live read.
-          ...(provider.at && (!m.providerReadAt || provider.at > m.providerReadAt)
-            ? {
-                providerLimit: provider.limit,
-                providerUsed: provider.used,
-                providerType:
-                  provider.type === 'unlimited'
-                    ? ('none' as const)
-                    : provider.type
-                      ? ('limited' as const)
-                      : null,
-                providerReadAt: provider.at,
-              }
-            : {}),
-        }
-      : null;
+    const committed = Math.max(m?.committedSinceRead ?? 0, m?.committedTotal ?? 0);
+    const effective =
+      m && unambiguousQuotaMonth(now, now) ? { ...m, committedSinceRead: committed } : null;
     const decision = decideQuota(effective, 1, now, { safetyReserve });
     return {
       reservations: {
         status: 'measured' as const,
         reserved: m?.reserved ?? 0,
-        committedSinceRead: m?.committedSinceRead ?? 0,
+        committedSinceRead: committed,
         available: decision.available,
         dispatch: decision.ok ? ('allowed' as const) : decision.reason,
         safetyReserve,
@@ -399,7 +401,7 @@ export class OperationsService {
     };
   }
 
-  async quota(_actor: Actor): Promise<QuotaDto> {
+  async quota(actor: Actor): Promise<QuotaDto> {
     const now = this.clock();
     const empty = { type: null, limit: null, used: null, remaining: null, percent: null };
     const unavailableLedger = {
@@ -421,9 +423,10 @@ export class OperationsService {
         quotaBlockedJobs: 0,
       },
     };
-    const safeLedger = async (provider: Parameters<OperationsService['ledger']>[1]) => {
+    const safeLedger = async () => {
       try {
-        return await this.ledger(now, provider);
+        const appointmentIds = await this.store.visibleAppointmentIds(appointmentViewScope(actor));
+        return await this.ledger(now, appointmentIds);
       } catch {
         return unavailableLedger;
       }
@@ -433,14 +436,14 @@ export class OperationsService {
       return {
         ...base,
         ...empty,
-        ...(await safeLedger({ limit: null, used: null, type: null, at: null })),
+        ...(await safeLedger()),
         warningLevel: null,
         status: 'not-configured',
         month: null,
         lastSuccessAt: null,
         errorKind: null,
       };
-    const month = toLocalDateString(now, TZ).slice(0, 7);
+    const month = unambiguousQuotaMonth(now, now);
     try {
       const [quota, usage] = await Promise.all([
         this.messaging.getQuota(),
@@ -460,7 +463,7 @@ export class OperationsService {
       return {
         ...base,
         ...value,
-        ...(await safeLedger({ limit, used, type: value.type, at: now })),
+        ...(await safeLedger()),
         status: 'available',
         month,
         lastSuccessAt: now.toISOString(),
@@ -472,7 +475,7 @@ export class OperationsService {
         return {
           ...base,
           ...this.lastQuota.value,
-          ...(await safeLedger({ limit: null, used: null, type: null, at: null })),
+          ...(await safeLedger()),
           status: 'stale',
           month: this.lastQuota.month,
           lastSuccessAt: this.lastQuota.at.toISOString(),
@@ -481,7 +484,7 @@ export class OperationsService {
       return {
         ...base,
         ...empty,
-        ...(await safeLedger({ limit: null, used: null, type: null, at: null })),
+        ...(await safeLedger()),
         warningLevel: null,
         status: 'unavailable',
         month: null,
@@ -635,8 +638,9 @@ export class OperationsService {
 
   // ───────────────────────── health
 
-  async health(_actor: Actor): Promise<HealthDto> {
+  async health(actor: Actor): Promise<HealthDto> {
     const now = this.clock();
+    const appointmentIds = await this.store.visibleAppointmentIds(appointmentViewScope(actor));
     let database: HealthDto['database'] = { status: 'unavailable', latencyMs: null };
     const t0 = Date.now();
     try {
@@ -648,12 +652,15 @@ export class OperationsService {
     const worker = await this.notificationAdmin.worker().catch(() => null);
     const control = await this.store.getControl().catch(() => undefined);
     const queue = await this.store
-      .countDeliveries({ statuses: ['PENDING', 'RETRY_PENDING', 'CLAIMED', 'SENDING'] })
+      .countDeliveries({
+        appointmentIds,
+        statuses: ['PENDING', 'RETRY_PENDING', 'CLAIMED', 'SENDING'],
+      })
       .catch(() => null);
     const due = await this.store
-      .countDeliveries({ statuses: ['PENDING', 'RETRY_PENDING'], dueBefore: now })
+      .countDeliveries({ appointmentIds, statuses: ['PENDING', 'RETRY_PENDING'], dueBefore: now })
       .catch(() => null);
-    const oldest = await this.store.oldestDue(now).catch(() => null);
+    const oldest = await this.store.oldestDue(now, appointmentIds).catch(() => null);
     const webhook = await this.store
       .webhookStats(new Date(now.getTime() - 86_400_000))
       .catch(() => ({ lastEventAt: null, count: 0 }));
@@ -684,7 +691,8 @@ export class OperationsService {
           : null,
         retryPending: queue ? (queue.RETRY_PENDING ?? 0) : null,
         lastAcceptedAt:
-          (await this.store.lastAcceptedAt().catch(() => null))?.toISOString() ?? null,
+          (await this.store.lastAcceptedAt(appointmentIds).catch(() => null))?.toISOString() ??
+          null,
       },
       webhook: {
         lastEventAt: webhook.lastEventAt?.toISOString() ?? null,
@@ -699,14 +707,17 @@ export class OperationsService {
     };
   }
 
-  async notifications(_actor: Actor): Promise<NotificationOverviewDto> {
+  async notifications(actor: Actor): Promise<NotificationOverviewDto> {
     const now = this.clock();
+    const scope = appointmentViewScope(actor);
+    const appointmentIds = await this.store.visibleAppointmentIds(scope);
     const worker = await this.notificationAdmin.worker();
     const due = await this.store.countDeliveries({
+      appointmentIds,
       statuses: ['PENDING', 'RETRY_PENDING'],
       dueBefore: now,
     });
-    const oldest = await this.store.oldestDue(now);
+    const oldest = await this.store.oldestDue(now, appointmentIds);
     const running = worker.status !== 'not-running';
     return {
       engine: worker.status,
@@ -714,15 +725,16 @@ export class OperationsService {
       control: await this.notificationAdmin.control(),
       controls: { pause: true, resume: true, emergencyStop: true },
       worker,
-      queue: await this.store.countDeliveries({}),
+      queue: await this.store.countDeliveries({ appointmentIds }),
       dueNow: (due.PENDING ?? 0) + (due.RETRY_PENDING ?? 0),
       oldestDueAgeSeconds: oldest
         ? Math.max(0, Math.round((now.getTime() - oldest.getTime()) / 1000))
         : null,
-      calculated: await this.store.countReminderRules({ fireFrom: now }),
+      calculated: await this.store.countReminderRules({ scope, fireFrom: now }),
       next7Days:
         (
           await this.store.countReminderRules({
+            scope,
             statuses: ['SCHEDULED'],
             fireFrom: now,
             fireTo: new Date(now.getTime() + 7 * 86_400_000),

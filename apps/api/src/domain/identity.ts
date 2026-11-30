@@ -7,6 +7,7 @@
  * user must lose access immediately (suspend, revoke).
  */
 import {
+  removeViewerGroupDeliveryAccess,
   removeWorkspaceDeliveryAccess,
   suppressQueuedForDestination,
 } from '../notifications/reconcile.js';
@@ -31,7 +32,7 @@ import {
   type WorkspaceRow,
 } from '../store/types.js';
 import { audit } from './audit.js';
-import { type Actor, canAdministerUser, canGlobal } from './policy.js';
+import { type Actor, canAdministerUser, canGlobal, lockAuthorizationTarget } from './policy.js';
 import { retryWriteConflict } from './transaction.js';
 
 export const PERSONAL_WORKSPACE_NAME = 'พื้นที่ส่วนตัว';
@@ -82,7 +83,7 @@ export async function ensureMember(
   now: Date,
 ): Promise<MemberRow> {
   const existing = await store.getMember(workspaceId, userId);
-  return store.upsertMember({
+  const member = await store.upsertMember({
     id: existing?.id ?? newId(),
     workspaceId,
     userId,
@@ -94,6 +95,8 @@ export async function ensureMember(
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   });
+  if (role === 'VIEWER') await removeViewerGroupDeliveryAccess(store, workspaceId, userId, now);
+  return member;
 }
 
 export async function ensurePrivateDestination(
@@ -329,9 +332,9 @@ export class IdentityService {
   ): Promise<UserRow> {
     if (action !== 'reactivate' && assignments.length)
       throw badRequest('ASSIGNMENTS_ONLY_ON_REACTIVATE');
-    const now = this.clock();
     const result = await this.store.transaction(async (tx) => {
-      const target = await tx.getUser(userId);
+      const target = await lockAuthorizationTarget(tx, admin, userId);
+      const now = this.clock();
       if (!target) throw notFound();
       if (!canAdministerUser(admin, target)) throw forbidden();
       const from = target.status;
@@ -439,7 +442,7 @@ export class IdentityService {
     if (userId === owner.user.id) throw forbidden('CANNOT_CHANGE_OWN_ROLE');
     const now = this.clock();
     return this.store.transaction(async (tx) => {
-      const target = await tx.getUser(userId);
+      const target = await lockAuthorizationTarget(tx, owner, userId);
       if (!target) throw notFound();
       if (target.status !== 'ACTIVE') throw conflictError('USER_NOT_ACTIVE');
       if (target.globalRole === role) return target;
@@ -472,7 +475,7 @@ export class IdentityService {
     if (!canGlobal(admin, 'users.memberships')) throw forbidden();
     const now = this.clock();
     await this.store.transaction(async (tx) => {
-      const target = await tx.getUser(userId);
+      const target = await lockAuthorizationTarget(tx, admin, userId);
       const ws = await tx.getWorkspace(workspaceId);
       if (!target || !ws) throw notFound();
       if (

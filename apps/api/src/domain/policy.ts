@@ -6,12 +6,14 @@
  * None implies another. Global OWNER/ADMIN administer users and workspaces but have NO
  * implicit access to appointment content. Matrix: docs/EP02-PERMISSION-MATRIX.md.
  */
+import { forbidden } from '../core/context.js';
 import type {
   AppointmentBundle,
   AppointmentVisibility,
   ContentPolicy,
   DestinationRow,
   GlobalRole,
+  Store,
   UserRow,
   WorkspaceRole,
   WorkspaceRow,
@@ -40,6 +42,22 @@ export const activeWorkspaceIds = (a: Actor): string[] =>
   isActive(a) ? [...a.memberships.keys()] : [];
 
 /** Workspace-scoped actions. */
+export const appointmentViewScope = (actor: Actor) => ({
+  viewerUserId: actor.user.id,
+  workspaceIds: activeWorkspaceIds(actor),
+});
+
+/** Account, membership and grant writes serialize against offboarding and dispatch. */
+export async function lockAuthorizationTarget(tx: Store, actor: Actor, targetId: string) {
+  const users = new Map<string, UserRow | null>();
+  for (const id of [...new Set([actor.user.id, targetId])].sort())
+    users.set(id, await tx.getUser(id, true));
+  const current = users.get(actor.user.id);
+  if (current?.status !== 'ACTIVE' || current.authzVersion !== actor.user.authzVersion)
+    throw forbidden();
+  return users.get(targetId) ?? null;
+}
+
 export type WorkspaceAction =
   | 'workspace.view'
   | 'workspace.edit'

@@ -1,9 +1,6 @@
 # EP04 handover — consolidated Senior QA, Security, Reliability and Polish
 
-_Prepared at EP03 closure (2026-11-29). EP04 is **not started** and needs separate owner
-authorization. EP05 (controlled production deployment) requires every release-blocking item
-below to be closed. Real-user acceptance that needs additional LINE accounts moves to the
-post-deployment controlled pilot; that deferral is **not** a waiver of any security gate._
+_Historical intake prepared at EP03 closure (2026-11-29). The list below preserves the original intake requirements. The current evidence is in the [EP04 execution report](EP04-EXECUTION.md). Physical and real LINE acceptance follow the controlled pilot order._
 
 Roadmap: EP00 complete · EP01 complete · EP02 implementation complete, local pass, real-LINE
 partial · **EP03 checkpoint closed** (LOCAL PASS / REAL LINE DELIVERY VERIFIED / REMAINING
@@ -57,3 +54,11 @@ Security or reliability items must never be reclassified into section B.
   webhook OFF (API-verified), Login channel Developing, rich menu uploaded but not default
   ([acceptance §4](EP03-FINAL-ACCEPTANCE.md)). Outbound delivery disabled; no worker running.
 - Known data defect (dev only, documented): Phase A cleanup timestamps stored +7 h; script fixed.
+
+## D. EP04 checkpoint closure
+
+The preserved local checkpoint is `8461ea5`. The continuation stays within EP04 and uses the guarded FLOW test database, local browser engines and a loopback fake provider. See the [final remediation and evidence](EP04-EXECUTION.md) and the [26 backlog dispositions](EP04-REQUIREMENTS-TRACEABILITY.md).
+
+External acceptance still includes a second test identity and approved invitation flow, correct fresh LIFF issuance on real devices, private canary and L08/L09/L10/L13, group acceptance, physical iPhone keyboard and additional Flex rendering, and artwork approval before Rich Menu activation. [EP03 acceptance record](EP03-FINAL-ACCEPTANCE.md)
+
+The company host still needs separate authorization, confirmed synchronized time, production target and activation safeguards, passive startup, restricted routing, actual PM2 supervision, monitored backups and rollback. Group dispatch remains disabled until the controlled LINE acceptance gate succeeds. [EP05 deployment runbook](EP05-DEPLOYMENT-RUNBOOK.md)

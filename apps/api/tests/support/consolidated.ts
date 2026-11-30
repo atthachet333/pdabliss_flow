@@ -551,25 +551,17 @@ export function defineConsolidated(label: string, makeStore: StoreFactory): void
       // Test the amount as a value. UUIDs and request IDs can contain the same digits.
       assert.doesNotMatch(raw, /"(?:amount|billAmount)"\s*:/i);
       assert.doesNotMatch(raw, /:\s*(?:"777(?:\.0+)?"|777(?:\.0+)?(?=\s*[,}\]]))/);
-      const redacted = body.items.filter((i: { redacted: boolean }) => i.redacted);
-      assert.ok(redacted.length >= 2);
-      for (const i of redacted) {
-        assert.equal(i.title, null);
-        assert.equal(i.recurring, null);
-        assert.equal(i.itemKind, null);
-        assert.equal(i.precision, 'hour');
-        assert.match(i.fireAt, /:00:00\.000Z$/);
-        // EP03: per-destination delivery state — operational status only, no ids or recipients.
-        assert.ok(Array.isArray(i.delivery));
-        for (const d of i.delivery as { status: string; reason: string | null }[])
-          assert.ok(
-            ['NOT_QUEUED', 'PENDING', 'SUPPRESSED', 'CANCELLED', 'EXPIRED'].includes(d.status),
-          );
-      }
-      // The owner is not a company member → the shared title is redacted too; own title visible.
+      assert.ok(body.items.length > 0);
+      assert.ok(
+        body.items.every(
+          (i: { redacted: boolean; precision: string; delivery: unknown }) =>
+            !i.redacted && i.precision === 'minute' && Array.isArray(i.delivery),
+        ),
+      );
+      // The owner belongs to their own personal workspace.
       assert.ok(!raw.includes('ประชุมใหญ่'));
       assert.ok(body.items.some((i: { title: string | null }) => i.title === 'นัดของเจ้าของ'));
-      assert.ok((body.totals.SCHEDULED ?? 0) >= 4);
+      assert.equal(body.totals.SCHEDULED, body.items.length);
       // An ordinary user and a global admin both get 404 (owner-only area, no existence oracle).
       assert.equal(
         (await staff.get('/api/v1/admin/activity?from=2026-12-01&to=2026-12-31')).statusCode,

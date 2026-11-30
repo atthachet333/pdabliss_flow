@@ -10,7 +10,7 @@ import { suppressQueuedForDestination } from '../notifications/reconcile.js';
 import { type Clock, badRequest, forbidden, newId, notFound } from '../core/context.js';
 import type { DestinationRow, Store } from '../store/types.js';
 import { audit } from './audit.js';
-import { type Actor, canGlobal, roleIn } from './policy.js';
+import { type Actor, canGlobal, lockAuthorizationTarget, roleIn } from './policy.js';
 
 export interface DestinationView {
   id: string;
@@ -152,10 +152,11 @@ export class DestinationService {
     if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
     const now = this.clock();
     await this.store.transaction(async (tx) => {
+      const u = await lockAuthorizationTarget(tx, actor, userId);
       const d = await tx.getDestination(destinationId, true);
-      const u = await tx.getUser(userId);
       if (!d || d.kind !== 'GROUP' || !u) throw notFound();
       if (granted) {
+        if (u.status !== 'ACTIVE') throw badRequest('USER_NOT_ACTIVE');
         if (!d.workspaceId) throw badRequest('WORKSPACE_REQUIRED');
         const m = await tx.getMember(d.workspaceId, userId);
         if (!m || m.status !== 'ACTIVE' || m.role === 'VIEWER') throw badRequest('NOT_A_MEMBER');
@@ -170,6 +171,13 @@ export class DestinationService {
           });
       } else {
         await tx.deleteDestinationGrant(destinationId, userId);
+        const member = d.workspaceId ? await tx.getMember(d.workspaceId, userId) : null;
+        if (member?.status !== 'ACTIVE' || member.role !== 'ADMIN')
+          await tx.suppressDeliveries(
+            { destinationId, creatorId: userId },
+            'destination-not-authorized',
+            now,
+          );
       }
       await audit(tx, {
         actorUserId: actor.user.id,

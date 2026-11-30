@@ -66,7 +66,7 @@ export function fakeReader(state: {
   };
 }
 
-async function world(makeStore: StoreFactory) {
+export async function world(makeStore: StoreFactory) {
   // 2026-11-26 08:00 Bangkok
   const h = await createHarness({
     store: await makeStore(),
@@ -627,29 +627,29 @@ export function defineEp03(
         ).statusCode,
         200,
       );
-      // Emergency stop lands while the worker is between reservation and the push: the engine
-      // reads the control row (1) at tick start, (2) at dispatch start, (3) right before the push.
+      // Stop after the reservation transaction commits and before the final authorization gate.
       const store = w.s;
-      const origGet = store.getControl.bind(store);
-      let reads = 0;
-      store.getControl = async () => {
-        reads += 1;
-        if (reads === 3) {
-          const c = (await origGet())!;
+      const transaction = store.transaction.bind(store);
+      let stopped = false;
+      store.transaction = async (fn) => {
+        const result = await transaction(fn);
+        if (!stopped && (await w.deliveries(appt.id)).some((d) => d.status === 'SENDING')) {
+          stopped = true;
+          const c = (await store.getControl())!;
           await store.updateControl(c.version, {
             state: 'EMERGENCY_STOP',
             reason: 'test',
             updatedAt: new Date(w.h.clock.t),
           });
         }
-        return origGet();
+        return result;
       };
       try {
         await e.tick();
       } finally {
-        store.getControl = origGet;
+        store.transaction = transaction;
       }
-      assert.ok(reads >= 3);
+      assert.equal(stopped, true);
       assert.equal(w.pusher.calls.length, 0, 'emergency stop wins before transmission');
       const d = byFire(await w.deliveries(appt.id), PREV_DAY);
       assert.equal(d.status, 'PENDING');
@@ -1064,7 +1064,7 @@ export function defineEp03(
       assert.ok(!JSON.stringify(fr).includes(user), 'raw LINE id never returned');
     });
 
-    it('admin: controls need OWNER and a recent LINE login; delivery history redacts private content', async () => {
+    it('admin: controls need OWNER and a recent LINE login; delivery history excludes private content', async () => {
       const w = await world(makeStore);
       const appt = await w.create(w.a, { title: 'นัดส่วนตัวมาก', location: 'บ้าน' });
       await w.engine('DISABLED').tick();
@@ -1076,19 +1076,17 @@ export function defineEp03(
       );
       const o = await w.as(w.owner);
       const list = (await o.get('/api/v1/admin/notifications/deliveries')).json();
-      assert.equal(list.items.length, 3);
+      assert.deepEqual(list.items, []);
+      assert.deepEqual(list.totals, {});
+      assert.equal(list.hasMore, false);
       const text = JSON.stringify(list);
       assert.ok(
         !text.includes('นัดส่วนตัวมาก') && !text.includes('บ้าน') && !text.includes(appt.id),
         text.slice(0, 300),
       );
-      assert.ok(
-        list.items.every(
-          (i: { redacted: boolean; precision: string }) => i.redacted && i.precision === 'hour',
-        ),
-      );
       const plan = (await o.get('/api/v1/admin/notifications/plan?hours=48')).json();
-      assert.equal(plan.eligible, 3);
+      assert.equal(plan.eligible, 0);
+      assert.deepEqual(plan.byReason, {});
       assert.ok(!JSON.stringify(plan).includes('นัดส่วนตัวมาก'));
       const ov = (await o.get('/api/v1/admin/notifications')).json();
       assert.equal(ov.engine, 'not-running', 'no heartbeat → not running, never "healthy"');
@@ -1114,7 +1112,10 @@ export function defineEp03(
         verifier: {
           async verify(token) {
             const result = await fakeVerifier.verify(token);
-            if (result.ok) result.identity.iat = start / 1000;
+            if (result.ok) {
+              result.identity.iat = start / 1000;
+              result.identity.exp = result.identity.iat + 3600;
+            }
             return result;
           },
         },

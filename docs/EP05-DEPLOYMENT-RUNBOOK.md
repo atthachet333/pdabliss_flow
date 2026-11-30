@@ -2,6 +2,8 @@
 
 This is a draft for the authorized company-server change window. Required prerequisites are a passing EP04 release verdict, an identified immutable candidate, separate owner approval for EP05 and access to the actual company server. EP04's API and worker database guards deliberately refuse the future production database. The worker also refuses `PRODUCTION` outbound mode. The EP05 implementation must introduce and validate its own production-target allow-list and activation controls before the operational steps below can succeed.
 
+The EP04 candidate uses a conservative rollover hold because the Messaging API monthly consumption response has no reset timestamp. It retains local accepted and uncertain cost separately from approximate aggregate provider usage. Account-specific evidence may support refining the hold later. Keep group dispatch disabled through passive startup and any private canary. Recent privileged access requires unused signed issuance bound to a FLOW session. Include genuine LIFF refresh behavior in the authorized pilot. [EP04 evidence](EP04-EXECUTION.md)
+
 ## Ordered preparation
 
 1. On the company server, inventory owned processes, MariaDB, Node/npm, PowerShell, free disk, service identity, timezone and installed PM2/cloudflared versions. Record the exact FLOW-only API/gateway ports and tunnel name. Identify backup storage and credentials owners. Use dedicated loopback bindings and least-privilege service accounts.

@@ -77,7 +77,10 @@ export async function createHarness(
         verifier: opts.verifier ?? {
           async verify(token) {
             const result = await fakeVerifier.verify(token);
-            if (result.ok) result.identity.iat = Math.floor(clock.t / 1000);
+            if (result.ok) {
+              result.identity.iat = Math.floor(clock.t / 1000);
+              result.identity.exp = result.identity.iat + 3600;
+            }
             return result;
           },
         },

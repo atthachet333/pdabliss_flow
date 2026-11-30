@@ -24,6 +24,7 @@ interface SessionBody {
   user?: SessionUser;
   session?: { expiresAt: string };
   csrfToken?: string;
+  recentLineLogin?: boolean;
   error?: { code?: string };
 }
 
@@ -33,7 +34,12 @@ const ACCOUNT_STATES = new Set(['approved', 'new', 'pending', 'rejected', 'suspe
 function signedIn(body: SessionBody): SignedIn | null {
   if (!body.state || !ACCOUNT_STATES.has(body.state) || !body.user || !body.session) return null;
   const state = body.state === 'revoked' ? 'account-revoked' : (body.state as SignedIn['state']);
-  return { state, user: body.user, expiresAt: body.session.expiresAt };
+  return {
+    state,
+    user: body.user,
+    expiresAt: body.session.expiresAt,
+    ...(typeof body.recentLineLogin === 'boolean' ? { recentLineLogin: body.recentLineLogin } : {}),
+  };
 }
 
 /** Error from /api/v1 with the server's code (never a raw body). */

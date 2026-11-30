@@ -32,9 +32,9 @@ const { chromium, webkit } = await import(pathToFileURL(resolve(playwrightPath))
 
 const widths = [320, 375, 390, 430, 768, 1024, 1440];
 const engines = (process.env.FLOW_QA_ENGINES ?? 'chromium,webkit').split(',');
-const now = Date.parse('2026-12-01T03:00:00Z'); // Tue 1 Dec 2026 10:00 Bangkok
+const now = Date.parse('2026-12-02T03:00:00Z'); // Wed 2 Dec 2026 10:00 Bangkok
 const batch = Date.now() % 1_000_000_000;
-const dir = '.qa/ep04/visual';
+const dir = (process.env.FLOW_QA_EVIDENCE_DIR ?? '.qa/ep04') + '/visual';
 const findings: string[] = [];
 const requests: string[] = [];
 const results: object[] = [];
@@ -67,7 +67,10 @@ async function main() {
       verifier: {
         async verify(token: string) {
           const result = await fakeVerifier.verify(token);
-          if (result.ok) result.identity.iat = Math.floor(apiNow / 1000);
+          if (result.ok) {
+            result.identity.iat = Math.floor(apiNow / 1000);
+            result.identity.exp = result.identity.iat + 3600;
+          }
           return result;
         },
       },
@@ -138,7 +141,7 @@ async function main() {
         title,
         category: 'business',
         allDay: false,
-        date: '2026-12-01',
+        date: '2026-12-02',
         startTime: '11:30',
         endTime: '12:00',
         timeZone: 'Asia/Bangkok',
@@ -163,13 +166,13 @@ async function main() {
     visibility: 'WORKSPACE',
     destinations: [{ destinationId: group.id, contentPolicy: 'FULL' }],
   });
-  await mk(personal, 'ค่าอินเทอร์เน็ต QA', {
+  const billId = await mk(personal, 'ค่าอินเทอร์เน็ต QA', {
     kind: 'BILL',
     bill: { amount: '599' },
     allDay: true,
     startTime: null,
     endTime: null,
-    date: '2026-12-02',
+    date: '2026-12-03',
     reminders: [{ kind: 'CALENDAR', dayOffset: -1, localTime: '18:00', enabled: true }],
     destinations: [{ destinationId: mine, contentPolicy: 'FULL' }],
   });
@@ -212,7 +215,7 @@ async function main() {
     },
   );
   await engine.tick();
-  clock = Date.parse('2026-12-01T03:30:00Z'); // 10:30 → the one-hour reminders are due
+  clock = Date.parse('2026-12-02T03:30:00Z'); // 10:30 → the one-hour reminders are due
   await engine.refreshQuota();
   await engine.tick();
   if (pushes !== 2) throw new Error('Unexpected simulated provider call count.');
@@ -505,6 +508,25 @@ async function main() {
             .waitFor()
             .catch(() => findings.push(`${engineName} ${w} form preview missing`));
           await snap(p, w, 'form-preview');
+        }
+        if (w === 390) {
+          await p.goto(origin + '/appointments/new?kind=bill');
+          await p.getByRole('heading', { name: 'สร้างบิล', exact: true }).waitFor();
+          await p.getByText('วันครบกำหนด', { exact: true }).first().waitFor();
+          await p.getByRole('button', { name: 'บันทึกบิล', exact: true }).waitFor();
+          await snap(p, w, 'bill-create');
+          await p.goto(origin + '/appointments/' + billId + '/edit');
+          await p.getByRole('heading', { name: 'แก้ไขบิล', exact: true }).waitFor();
+          await p.getByRole('button', { name: 'บันทึกการแก้ไขบิล', exact: true }).waitFor();
+          await p.getByText('วันก่อนครบกำหนด 18:00 น.', { exact: true }).waitFor();
+          await snap(p, w, 'bill-edit');
+          await p.goto(origin + '/appointments/' + billId);
+          await p.getByRole('heading', { name: 'รายละเอียดบิล', exact: true }).waitFor();
+          await p.getByText('วันก่อนครบกำหนด 18:00 น.', { exact: true }).waitFor();
+          await p.getByText('สร้างบิล', { exact: true }).last().waitFor();
+          await p.getByRole('button', { name: 'ยกเลิกบิล', exact: true }).click();
+          await p.getByRole('dialog').getByText('ยกเลิกบิลนี้?', { exact: true }).waitFor();
+          await snap(p, w, 'bill-cancel-review');
         }
         await c.close();
         console.log(`${engineName} ${w}px complete`);
