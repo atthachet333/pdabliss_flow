@@ -49,6 +49,7 @@ function Add-Check([string]$Name, [bool]$Pass, [string]$Observed, [string]$Expec
 }
 function Require-Confirm { if ($Target -eq 'production' -and $Confirm -ne 'production') { throw "Step requires -Confirm production." } }
 function Invoke-FlowNode([string[]]$NodeArgs) {
+  $ErrorActionPreference = 'Continue' # PS 5.1: native stderr must not abort; exit codes decide
   $old = @{ NODE_ENV = $env:NODE_ENV; FLOW_ENV_FILE = $env:FLOW_ENV_FILE }
   $env:NODE_ENV = 'production'; $env:FLOW_ENV_FILE = $envFile
   Push-Location -LiteralPath $Release
@@ -116,10 +117,10 @@ foreach ($s in $Step) {
       if ($foreign.Count) { throw "Port(s) $(($foreign.port | Sort-Object -Unique) -join ',') are used by another process ($(($foreign.process | Sort-Object -Unique) -join ',')). Not terminating it." }
       $running = @($pm | Where-Object { $_.name -in $api, $gw -and $_.status -eq 'online' -and $_.cwd -eq $Release })
       if ($running.Count -eq 2) { Write-Host '   already running from this release (no change)'; Write-FlowJournal 'start' 'PASS' $Target @{ releaseId = $manifest.releaseId; note = 'already running' }; break }
-      foreach ($n in $api, $gw) { if ($pm | Where-Object name -eq $n) { Assert-FlowName $n; & pm2 delete $n 2>&1 | Out-Null } }
+      foreach ($n in $api, $gw) { if ($pm | Where-Object name -eq $n) { Assert-FlowName $n; & $FlowPm2 delete $n 2>&1 | Out-Null } }
       $env:FLOW_PM2_TARGET = $Target
       try {
-        & pm2 start (Join-Path $Release 'deploy\ecosystem.config.cjs') --only "$api,$gw" 2>&1 | Out-Null
+        & $FlowPm2 start (Join-Path $Release 'deploy\ecosystem.config.cjs') --only "$api,$gw" 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 0) { throw 'pm2 start failed' }
       } finally { Remove-Item Env:FLOW_PM2_TARGET -ErrorAction SilentlyContinue }
       $deadline = (Get-Date).AddSeconds(40)
@@ -234,7 +235,7 @@ foreach ($s in $Step) {
         throw 'Not saving. Resolve with the owner (see differences) or persist FLOW separately.'
       }
       Copy-Item -LiteralPath $dump -Destination "$dump.flow-ep05-$(Get-Date -Format 'yyyyMMdd-HHmmss').bak"
-      & pm2 save 2>&1 | Out-Null
+      & $FlowPm2 save 2>&1 | Out-Null
       $after = @((& node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs') --dump $dump) | ConvertFrom-Json | ForEach-Object { $_.name })
       $ok = ($after -contains $api) -and ($after -contains $gw) -and -not ($after -contains $wk)
       Add-Check 'PM2 persistence' $ok "dump contains $($after.Count) apps incl. $api, $gw; worker persisted: $($after -contains $wk)" 'FLOW api + gateway persisted, worker not'
@@ -247,8 +248,8 @@ foreach ($s in $Step) {
         $p = Get-FlowPm2 | Where-Object name -eq $n
         if ($p) {
           if (-not ($p.cwd -like "$FlowReleases\*")) { throw "$n is not a FLOW release process. Not touching it." }
-          & pm2 stop $n 2>&1 | Out-Null
-          & pm2 delete $n 2>&1 | Out-Null
+          & $FlowPm2 stop $n 2>&1 | Out-Null
+          & $FlowPm2 delete $n 2>&1 | Out-Null
           Write-Host "   stopped and removed $n"
         }
       }

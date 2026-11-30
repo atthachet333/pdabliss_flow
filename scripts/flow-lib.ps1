@@ -49,6 +49,7 @@ function Save-FlowEvidence([string]$Name, $Object) {
 }
 
 function Get-FlowPm2 {
+  $ErrorActionPreference = 'Continue'
   $json = (& pm2 jlist 2>$null | & node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs')) -join ''
   if (-not $json) { return @() }
   # PowerShell 5.1 emits a JSON array as ONE pipeline object; ForEach-Object unrolls it.
@@ -104,6 +105,7 @@ function Get-FlowManifest([string]$ReleaseDir) {
 # Digests of build trees in a release (relative dirs), via scripts/flow-tree-digest.mjs.
 $FlowArtifactDirs = @('apps/web/dist', 'apps/api/dist', 'apps/worker/dist', 'packages/shared/dist')
 function Get-FlowArtifactDigests([string]$ReleaseDir) {
+  $ErrorActionPreference = 'Continue'
   Push-Location -LiteralPath $ReleaseDir
   try { return (& node (Join-Path $ReleaseDir 'scripts\flow-tree-digest.mjs') @FlowArtifactDirs) | ConvertFrom-Json }
   finally { Pop-Location }
@@ -112,3 +114,7 @@ function Get-FlowArtifactDigests([string]$ReleaseDir) {
 function Assert-FlowName([string]$Name) {
   if ($Name -notmatch '^flow-(reh-)?(api|gateway|worker)$') { throw "Refusing to act on a non-FLOW PM2 process name: $Name" }
 }
+
+# PM2 CLI wrapper for scripts running with ErrorActionPreference=Stop: PM2 prints notices on
+# stderr, which Windows PowerShell 5.1 would turn into terminating errors. Exit code is kept.
+$FlowPm2 = { $ErrorActionPreference = 'Continue'; & pm2.cmd @args }

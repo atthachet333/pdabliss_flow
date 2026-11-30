@@ -24,6 +24,8 @@ $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Initialize-FlowDirs
 
 function Invoke-Native([string]$What, [scriptblock]$Block) {
+  # PS 5.1: native stderr (npm warnings) under 'Stop' + 2>&1 would abort; the exit code decides.
+  $ErrorActionPreference = 'Continue'
   $global:LASTEXITCODE = 0
   & $Block
   if ($LASTEXITCODE -ne 0) { Write-FlowJournal 'release' 'FAIL' '' @{ step = $What }; throw "$What failed (exit $LASTEXITCODE)" }

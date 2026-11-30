@@ -30,6 +30,7 @@ $current = (Get-Content -LiteralPath (Join-Path $FlowRoot 'CURRENT_RELEASE.txt')
 $envFile = Join-Path $FlowSecretBase 'production\production.env'
 
 function Invoke-Admin([string[]]$a, [string]$Release) {
+  $ErrorActionPreference = 'Continue' # PS 5.1: native stderr must not abort; exit codes decide
   $env:NODE_ENV = 'production'; $env:FLOW_ENV_FILE = $envFile
   Push-Location -LiteralPath $Release
   try { $o = & node apps/api/dist/cli/flow-admin.js @a 2>&1 | ForEach-Object { "$_" }; return [pscustomobject]@{ code = $LASTEXITCODE; out = $o } }
@@ -42,12 +43,12 @@ $r.out | ForEach-Object { Write-Host "   $_" }
 $s = Invoke-Admin @('control-status') $current
 if (($s.out -join ' ') -notmatch 'control EMERGENCY_STOP') { Write-Host 'WARNING: EMERGENCY_STOP could not be verified from the database.' -ForegroundColor Red }
 $w = Get-FlowPm2 | Where-Object name -eq 'flow-worker'
-if ($w -and $w.status -eq 'online') { & pm2 stop flow-worker 2>&1 | Out-Null; Write-Host '   flow-worker stopped (graceful IPC shutdown)' }
+if ($w -and $w.status -eq 'online') { & $FlowPm2 stop flow-worker 2>&1 | Out-Null; Write-Host '   flow-worker stopped (graceful IPC shutdown)' }
 Write-FlowJournal 'rollback-contain' 'PASS' 'production' @{ control = ($s.out -join ' ') }
 if ($Mode -eq 'contain') { exit 0 }
 
 if ($Mode -eq 'unexpose') {
-  foreach ($n in 'flow-gateway', 'flow-api') { if (Get-FlowPm2 | Where-Object name -eq $n) { & pm2 stop $n 2>&1 | Out-Null; & pm2 delete $n 2>&1 | Out-Null; Write-Host "   $n stopped and removed" } }
+  foreach ($n in 'flow-gateway', 'flow-api') { if (Get-FlowPm2 | Where-Object name -eq $n) { & $FlowPm2 stop $n 2>&1 | Out-Null; & $FlowPm2 delete $n 2>&1 | Out-Null; Write-Host "   $n stopped and removed" } }
   Write-FlowJournal 'rollback-unexpose' 'PASS' 'production' @{ release = $current }
   Write-Host 'FLOW API and gateway are stopped. Public route answers 502. Database and evidence preserved.' -ForegroundColor Yellow
   exit 0
