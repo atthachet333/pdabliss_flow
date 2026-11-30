@@ -101,3 +101,21 @@ Non-interference baseline captured 22:49:51 (`shared\evidence\20261130-224951-ba
 
 Resources created by EP05 so far (all FLOW-owned): `D:\S2A_PROJECT\PDA_BLISS_FLOW\{shared\evidence,logs}`; W32Time start type changed to Automatic (owner-approved, system-wide). No database, account, PM2 process, tunnel route or scheduled task has been created.
 Real LINE messages sent in EP05: **0**.
+
+### Session 2 continued (23:00-23:05) — candidate staging and negative start-up evidence
+
+- Release automation fixes found by running it (both committed): Windows PowerShell 5.1 turned npm's stderr deprecation notice into a terminating error under `Stop` + `2>&1` (fixed in release/deploy/rollback/lib: native calls judged by exit code), and the non-Git secret walk scanned the gitignored generated Prisma client (now mirrors `.gitignore`). Failed partial release directories (no manifest) were removed; they were never used.
+- **Rehearsal candidate staged:** `D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261130-230220-flow-577bc98` from local commit `577bc983cee3095d704cf6da2ab5bf5ca6e236f7` (not yet pushed). Pinned npm 11.21.3, node v24.19.0, lockfile `db76d50bd543d29e…`, artifacts: web 53 files `96e2645ed31d…`, api 234 `f63aa9d30d51…`, worker 6 `cf0ee703577b…`, shared 57 `d1680f4332a5…`; 4 migrations with checksums; build 49 s; showcase excluded; file-pattern secret scan PASS (317 files); configured-value scan SKIPPED (no protected files yet). Re-run reused the verified release (idempotent); `flow-deploy -Step identity` PASS.
+- **Negative start-up tests on the built release (no port bound, no listener left):**
+
+| Misconfiguration                                  | Result                                                                                 |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `NODE_ENV=production` without `FLOW_DEPLOYMENT`   | refused: FLOW_DEPLOYMENT must be production or rehearsal (no dev fallback)             |
+| configuration bound to another host               | refused: FLOW_DEPLOYMENT_HOST does not match this computer                             |
+| development database URL                          | refused: unexpected database for the production runtime role                           |
+| migration credential used as runtime              | refused: must use the account reserved for that role                                   |
+| non-loopback database host                        | refused: FLOW_DB_EXPECTED_HOST must be loopback                                        |
+| correct shape, credential not accepted            | refused: database check failed for 127.0.0.1:3306/pdabliss_flow (no secret in message) |
+| deployment settings without `NODE_ENV=production` | refused: cross-purpose start                                                           |
+| worker `FLOW_OUTBOUND_MODE=PRODUCTION`            | refused (exit 2): unrestricted PRODUCTION sending is not enabled                       |
+| worker `DRY_RUN` on production                    | refused (exit 2): would consume real reminders                                         |
