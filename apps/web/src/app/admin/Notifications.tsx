@@ -39,7 +39,7 @@ const MODE_TEXT = {
   DISABLED: 'ปิดการส่ง (DISABLED) — ไม่ส่งออกเลย',
   DRY_RUN: 'ทดลองคำนวณ (DRY_RUN) — ไม่ส่งจริง',
   LIVE_TEST: 'ทดสอบส่งจริงแบบจำกัด (LIVE_TEST)',
-  PRODUCTION: 'ใช้งานจริง (PRODUCTION) — ยังไม่เปิดใน EP03',
+  PRODUCTION: 'ใช้งานจริง (PRODUCTION) · รออนุมัติเปิดใช้งาน',
   unknown: 'ไม่ทราบ (ไม่มี worker ทำงาน)',
 } as const;
 const CONTROL_TEXT = {
@@ -71,18 +71,25 @@ function ControlPanel({ d, onChanged }: { d: NotificationOverviewDto; onChanged:
   const state = d.control.state;
   const submit = async () => {
     if (!open) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await sensitive(() =>
-        api.notificationControl({
+    const normalized = normalizeControlReason(reason);
+    if (normalized === null) {
+      setError('กรุณาระบุเหตุผล 3–200 ตัวอักษร');
+      return;
+    }
+    if (open === 'resume' && state === 'EMERGENCY_STOP' && !reviewed) {
+      setError('กรุณายืนยันว่าตรวจสอบสาเหตุของการหยุดฉุกเฉินแล้ว');
+      return;
+    }
+    const write = async () => {
+      setBusy(true);
+      setError(null);
+      try {
+        await api.notificationControl({
           action: open,
-          reason: reason.trim(),
+          reason: normalized,
           ...(open === 'resume' && state === 'EMERGENCY_STOP' ? { reviewed } : {}),
           expectedVersion: d.control.version,
-        }),
-      );
-      if (r) {
+        });
         toast(
           open === 'pause' ? 'หยุดการส่งชั่วคราวแล้ว' : open === 'resume' ? 'เริ่มส่งต่อแล้ว' : 'หยุดฉุกเฉินแล้ว',
         );
@@ -90,11 +97,21 @@ function ControlPanel({ d, onChanged }: { d: NotificationOverviewDto; onChanged:
         setReason('');
         setReviewed(false);
         onChanged();
+      } finally {
+        setBusy(false);
       }
+    };
+    try {
+      await sensitive(async () => {
+        try {
+          await write();
+        } catch (e) {
+          setError(errorText(e));
+          throw e;
+        }
+      });
     } catch (e) {
       setError(errorText(e));
-    } finally {
-      setBusy(false);
     }
   };
   return (
@@ -146,10 +163,10 @@ function ControlPanel({ d, onChanged }: { d: NotificationOverviewDto; onChanged:
         onClose={() => setOpen(null)}
         onConfirm={submit}
       >
-        <Field label="เหตุผล (บันทึกในประวัติความปลอดภัย)">
+        <Field label="เหตุผล (บันทึกในประวัติความปลอดภัย)" hint="กรอก 3–200 ตัวอักษร">
           <input
             className="f-input"
-            maxLength={200}
+            maxLength={400}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
             aria-required="true"
@@ -271,7 +288,7 @@ export function NotificationsPage() {
             </ul>
             {d.control.quarantineBefore ? (
               <p className="adm-fine">
-                ข้อมูลที่สร้างก่อน {fireText(d.control.quarantineBefore)} (ข้อมูลทดสอบ EP02) ถูกกักไว้และไม่ถูกส่ง
+                ข้อมูลทดสอบที่สร้างก่อน {fireText(d.control.quarantineBefore)} ถูกกักไว้และไม่ถูกส่ง
               </p>
             ) : null}
           </section>
@@ -650,7 +667,7 @@ export function TemplatesPage() {
     >
       <Notice tone="info">
         LINE แสดงผลด้วยฟอนต์ของอุปกรณ์ จึงอาจต่างจากตัวอย่างเล็กน้อย · ข้อความ “เปลี่ยนแปลง” และ “ยกเลิก”
-        มีไว้ให้ระบบเลือกใช้ แต่ EP03 ไม่ส่งอัตโนมัติ
+        แสดงเป็นตัวอย่างและปิดการส่งอัตโนมัติสำหรับสองรูปแบบนี้
       </Notice>
       <ul className="sfx-gallery">
         {samples.map((s) => (
@@ -663,3 +680,4 @@ export function TemplatesPage() {
     </AdminPage>
   );
 }
+import { normalizeControlReason } from '@flow/shared';

@@ -6,7 +6,7 @@
 import type { DeliveryReason } from '@flow/shared';
 import type { DeliveryStatus, Store } from '../store/types.js';
 
-const QUEUED: DeliveryStatus[] = ['PENDING', 'RETRY_PENDING'];
+const QUEUED: DeliveryStatus[] = ['PENDING', 'RETRY_PENDING', 'CLAIMED'];
 
 /** Suppresses every queued delivery to a destination (account offboarding, group unlink). */
 export async function suppressQueuedForDestination(
@@ -15,25 +15,23 @@ export async function suppressQueuedForDestination(
   reason: DeliveryReason,
   now: Date,
 ): Promise<number> {
-  let n = 0;
-  for (const d of await tx.listDeliveries({
-    destinationIds: [destinationId],
-    statuses: QUEUED,
-    limit: 1000,
-  })) {
-    const ok = await tx.updateDelivery(
-      d.id,
-      { statuses: QUEUED },
-      {
-        status: d.maybeSent ? 'DELIVERY_UNCERTAIN' : 'SUPPRESSED',
-        reasonCode: reason,
-        completedAt: now,
-        updatedAt: now,
-      },
-    );
-    if (ok) n += 1;
+  return tx.suppressDeliveries({ destinationId }, reason, now);
+}
+
+export async function removeWorkspaceDeliveryAccess(
+  tx: Store,
+  workspaceId: string,
+  userId: string,
+  now: Date,
+): Promise<void> {
+  await tx.suppressDeliveries({ workspaceId, creatorId: userId }, 'creator-inactive', now);
+  const d = await tx.getPrivateDestination(userId);
+  if (d)
+    await tx.suppressDeliveries({ workspaceId, destinationId: d.id }, 'recipient-inactive', now);
+  for (const grant of await tx.listDestinationGrants({ userId })) {
+    const group = await tx.getDestination(grant.destinationId);
+    if (group?.workspaceId === workspaceId) await tx.deleteDestinationGrant(group.id, userId);
   }
-  return n;
 }
 
 /**
@@ -77,6 +75,8 @@ export async function reconcileAppointmentDeliveries(
       {
         status: d.maybeSent ? 'DELIVERY_UNCERTAIN' : status,
         reasonCode: reason,
+        leaseOwner: null,
+        leaseUntil: null,
         completedAt: now,
         updatedAt: now,
       },

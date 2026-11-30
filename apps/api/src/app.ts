@@ -27,7 +27,7 @@ import { WorkspaceService } from './domain/workspaces.js';
 import type { AppEnv } from './env.js';
 import { registerV1Routes } from './http/v1.js';
 import { loadActor, sendApiError } from './http/context.js';
-import type { Store } from './store/types.js';
+import { StoreTransactionConflictError, type Store } from './store/types.js';
 import { isAuthConfigured, isWebhookConfigured } from './env.js';
 import { cookieSettings } from './http/security.js';
 import {
@@ -40,7 +40,7 @@ import { registerWebhookRoute, WebhookRecorder } from './line/webhook.js';
 import { LineEventService } from './domain/line-events.js';
 
 export const SERVICE_NAME = 'pdabliss-flow-api';
-export const SERVICE_VERSION = '0.3.0-ep03';
+export const SERVICE_VERSION = '0.4.0';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -115,6 +115,7 @@ export function buildApp({
           },
     genReqId: () => randomUUID(),
     requestIdHeader: false,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
     trustProxy: false,
     bodyLimit: 64 * 1024,
   });
@@ -135,6 +136,17 @@ export function buildApp({
   app.addHook('onSend', async (_request, reply, payload) => {
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) reply.header(name, value);
     return payload;
+  });
+  app.addHook('onResponse', async (request, reply) => {
+    request.log.info(
+      {
+        method: request.method,
+        route: request.routeOptions.url ?? 'unmatched',
+        status: reply.statusCode,
+        elapsedMs: Math.round(reply.elapsedTime),
+      },
+      'HTTP response',
+    );
   });
 
   // CORS preflight: only for allowed origins; everything else is refused.
@@ -335,7 +347,19 @@ export function buildApp({
     }
     if (status >= 500) {
       // Driver and application errors can contain SQL or appointment content.
-      request.log.error('Unhandled error');
+      const code =
+        typeof error.code === 'string' && /^P\d{4}$/.test(error.code) ? error.code : undefined;
+      const adapter = (
+        error as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown } } } }
+      ).meta?.driverAdapterError?.cause;
+      const dbCode =
+        typeof adapter?.originalCode === 'string' && /^\d{4}$/.test(adapter.originalCode)
+          ? adapter.originalCode
+          : undefined;
+      request.log.error(
+        { code, dbCode, writeConflict: error instanceof StoreTransactionConflictError },
+        'Unhandled error',
+      );
       return reply
         .code(500)
         .send(errorBody('INTERNAL_ERROR', 'An unexpected error occurred', request.id));

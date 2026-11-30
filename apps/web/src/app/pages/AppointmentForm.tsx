@@ -328,6 +328,7 @@ function Form({
   recurring: boolean;
 }) {
   const { api, me, toast } = useApp();
+  const formRef = useRef<HTMLFormElement>(null);
   const navigate = useNavigate();
   const [d, setD] = useState<Draft>(initial);
   const [ws, setWs] = useState<WorkspaceDetailDto | null>(null);
@@ -379,6 +380,41 @@ function Form({
       return null;
     }
   }, [d.allDay, d.date, d.startTime, d.reminders]);
+
+  useEffect(() => {
+    const form = formRef.current;
+    const actions = form?.querySelector('.form__actions');
+    if (!form || !actions) return;
+    const viewport = window.visualViewport;
+    let frame = 0;
+    const clearFocus = () => {
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const field = document.activeElement;
+        if (
+          !field ||
+          !form.contains(field) ||
+          !field.matches('input:not([type="checkbox"]):not([type="radio"]), textarea, select')
+        )
+          return;
+        const rect = field.getBoundingClientRect();
+        const viewportTop = viewport?.offsetTop ?? 0;
+        const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+        const bottom = Math.min(actions.getBoundingClientRect().top, viewportBottom) - 12;
+        if (rect.bottom > bottom)
+          window.scrollBy({ top: rect.bottom - bottom, behavior: 'instant' });
+      });
+    };
+    form.addEventListener('focusin', clearFocus);
+    window.addEventListener('resize', clearFocus);
+    viewport?.addEventListener('resize', clearFocus);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      form.removeEventListener('focusin', clearFocus);
+      window.removeEventListener('resize', clearFocus);
+      viewport?.removeEventListener('resize', clearFocus);
+    };
+  }, []);
 
   // Estimate (debounced) — local calculation by the server, never LINE-reported numbers.
   useEffect(() => {
@@ -463,6 +499,7 @@ function Form({
 
   return (
     <form
+      ref={formRef}
       className="form"
       onSubmit={(e) => {
         e.preventDefault();
@@ -827,6 +864,7 @@ function Form({
           <Bell aria-hidden className="inline-icon" /> การแจ้งเตือน
         </legend>
         <ReminderEditor
+          bill={d.kind === 'BILL'}
           rules={d.reminders}
           onChange={(r) => set('reminders', r)}
           calc={calc}
@@ -1029,11 +1067,13 @@ function ReminderEditor({
   onChange,
   calc,
   onPreview,
+  bill,
 }: {
   rules: ReminderRuleDto[];
   onChange: (r: ReminderRuleDto[]) => void;
   calc: ReturnType<typeof calculateReminders> | null;
   onPreview: (i: number) => void;
+  bill: boolean;
 }) {
   const [adding, setAdding] = useState(false);
   const [customTime, setCustomTime] = useState('07:00');
@@ -1051,18 +1091,24 @@ function ReminderEditor({
     CANCELLED: 'ยกเลิก',
   };
   const ISSUE: Record<string, string> = {
-    'after-start': 'อยู่หลังเวลาเริ่มนัด',
+    'after-start': bill ? 'อยู่หลังเวลาครบกำหนด' : 'อยู่หลังเวลาเริ่มนัด',
     'invalid-time': 'เวลาไม่ถูกต้อง',
     'invalid-offset': 'ระยะเวลาไม่ถูกต้อง',
     'invalid-day-offset': 'วันไม่ถูกต้อง',
     'too-many': `ตั้งได้สูงสุด ${MAX_REMINDER_RULES} รายการ`,
   };
+  const chronological = rules
+    .map((rule, index) => ({ rule, index, calculated: calc?.reminders[index] }))
+    .sort(
+      (a, b) =>
+        (a.calculated?.fireAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -
+        (b.calculated?.fireAt?.getTime() ?? Number.MAX_SAFE_INTEGER),
+    );
   return (
     <div className="rem">
       {rules.length === 0 ? <p className="f-hint">ไม่มีการแจ้งเตือน</p> : null}
       <ul className="rem__list">
-        {rules.map((r, i) => {
-          const c = calc?.reminders[i];
+        {chronological.map(({ rule: r, index: i, calculated: c }) => {
           const when = c?.fireAt ? fireText(c.fireAt.toISOString()) : '';
           const note = c?.issue ? ISSUE[c.issue] : c ? STATUS[c.status] : '';
           return (
@@ -1134,7 +1180,7 @@ function ReminderEditor({
                 value={customDay}
                 onChange={(e) => setCustomDay(Number(e.target.value))}
               >
-                <option value={0}>วันนัด</option>
+                <option value={0}>{bill ? 'วันครบกำหนด' : 'วันนัด'}</option>
                 <option value={-1}>1 วันก่อน</option>
                 <option value={-2}>2 วันก่อน</option>
                 <option value={-3}>3 วันก่อน</option>
@@ -1162,7 +1208,7 @@ function ReminderEditor({
                 เพิ่ม
               </Button>
             </div>
-            <p className="f-label">ก่อนเวลานัด</p>
+            <p className="f-label">{bill ? 'ก่อนเวลาครบกำหนด' : 'ก่อนเวลานัด'}</p>
             <div className="chips">
               {RELATIVE_PRESETS.map((m) => (
                 <button

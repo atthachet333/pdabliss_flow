@@ -1,4 +1,12 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import {
+  cloneElement,
+  isValidElement,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { AppointmentSummaryDto } from '@flow/shared';
 import {
@@ -122,9 +130,9 @@ export function AppointmentCard({
           <CategoryBadge category={a.category} />
           <SeriesBadge a={a} />
           <BillBadge a={a} />
-          {a.creator && !a.mine ? (
+          {a.creator ? (
             <span className="appt__creator">
-              <MemberMark name={a.creator.displayName} color={a.creator.color} />
+              <MemberMark name={a.mine ? 'คุณ' : a.creator.displayName} color={a.creator.color} />
             </span>
           ) : null}
           <span className="appt__ws">
@@ -289,13 +297,40 @@ export function Field({
   error?: string | null;
   children: ReactNode;
 }) {
+  const id = useId();
+  const describe = [hint ? `${id}-hint` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ');
+  const control =
+    isValidElement<{ 'aria-describedby'?: string; 'aria-invalid'?: boolean }>(children) &&
+    typeof children.type === 'string' &&
+    ['input', 'select', 'textarea'].includes(children.type)
+      ? cloneElement(children, {
+          ...(describe
+            ? {
+                'aria-describedby': [children.props['aria-describedby'], describe]
+                  .filter(Boolean)
+                  .join(' '),
+              }
+            : {}),
+          ...(error ? { 'aria-invalid': true } : {}),
+        })
+      : children;
   return (
-    <label className="f-field">
-      <span className="f-label">{label}</span>
-      {children}
-      {hint ? <span className="f-hint">{hint}</span> : null}
-      {error ? <span className="f-error">{error}</span> : null}
-    </label>
+    <div className="f-field">
+      <label className="f-field">
+        <span className="f-label">{label}</span>
+        {control}
+      </label>
+      {hint ? (
+        <span className="f-hint" id={`${id}-hint`}>
+          {hint}
+        </span>
+      ) : null}
+      {error ? (
+        <span className="f-error" id={`${id}-error`}>
+          {error}
+        </span>
+      ) : null}
+    </div>
   );
 }
 

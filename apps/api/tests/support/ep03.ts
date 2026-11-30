@@ -10,6 +10,7 @@ import {
   DEFAULT_ENGINE_CONFIG,
   NotificationEngine,
   type EngineConfig,
+  type EngineDeps,
 } from '../../src/notifications/engine.js';
 import type { LineMessagingReader } from '../../src/line/messaging.js';
 import type { LinePusher, PushOutcome } from '../../src/line/outbound.js';
@@ -19,6 +20,7 @@ import { BOT_ID, CHANNEL_SECRET } from '../helpers.js';
 import {
   appointmentPayload,
   createHarness,
+  fakeVerifier,
   groupId,
   idem,
   seedGroup,
@@ -103,6 +105,7 @@ async function world(makeStore: StoreFactory) {
     extra: Partial<EngineConfig> = {},
     store: Store = s,
     workerId = 'w1',
+    extraDeps: Partial<Pick<EngineDeps, 'dispatchClock' | 'allowGroupPush' | 'reader'>> = {},
   ) =>
     new NotificationEngine(
       {
@@ -111,6 +114,7 @@ async function world(makeStore: StoreFactory) {
         pusher: mode === 'LIVE_TEST' ? pusher : null,
         reader,
         random: () => 0.5,
+        ...extraDeps,
       },
       {
         ...DEFAULT_ENGINE_CONFIG,
@@ -268,6 +272,57 @@ export function defineEp03(
       assert.deepEqual([m?.reserved, m?.committedSinceRead, m?.committedTotal], [0, 1, 1]);
     });
 
+    it('clock uncertainty holds claims and the lower UTC bound controls the due instant', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      let trusted = false;
+      const e = w.engine('LIVE_TEST', {}, w.s, 'clock-guard', {
+        dispatchClock: () =>
+          trusted
+            ? { earliest: new Date(w.h.clock.t - 1000), latest: new Date(w.h.clock.t + 1000) }
+            : null,
+      });
+      w.at(PREV_DAY);
+      await e.refreshQuota();
+      assert.equal((await e.tick()).claimed, 0);
+      trusted = true;
+      assert.equal((await e.tick()).claimed, 0);
+      assert.equal(w.pusher.calls.length, 0);
+      w.h.clock.t += 1000;
+      assert.equal((await e.tick()).claimed, 1);
+      assert.equal(byFire(await w.deliveries(appt.id), PREV_DAY).status, 'ACCEPTED');
+      await w.h.close();
+    });
+
+    it('continues materializing beyond a bounded page budget without starving later jobs', async () => {
+      const w = await world(makeStore);
+      for (let i = 0; i < 8; i++) await w.create(w.a, { title: `Synthetic backlog ${i}` });
+      const e = w.engine('DISABLED', { materializeLimit: 1 });
+      const now = new Date(w.h.clock.t);
+      assert.equal(await e.materialize(now), 20);
+      assert.equal(await e.materialize(now), 4);
+      assert.equal(await e.materialize(now), 0);
+      assert.equal((await w.s.countDeliveries({})).PENDING, 24);
+      await w.h.close();
+    });
+
+    it('group dispatch remains off at the worker boundary even for an otherwise eligible group', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a, {
+        workspaceId: w.company.id,
+        visibility: 'WORKSPACE',
+        destinations: [{ destinationId: w.group.id, contentPolicy: 'FULL' }],
+      });
+      w.at(PREV_DAY);
+      const e = w.engine('LIVE_TEST', {}, w.s, 'pilot-guard', { allowGroupPush: false });
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(byFire(await w.deliveries(appt.id), PREV_DAY).reasonCode, 'group-not-enabled');
+      assert.equal(w.pusher.calls.length, 0);
+      assert.equal((await w.s.getQuotaMonth('2026-11'))?.committedTotal, 0);
+      await w.h.close();
+    });
+
     it('stale reminders (more than 10 minutes late) expire and are never sent', async () => {
       const w = await world(makeStore);
       const appt = await w.create(w.a);
@@ -383,6 +438,11 @@ export function defineEp03(
     it('suspension and revocation suppress queued private deliveries; reinstatement never replays them', async () => {
       const w = await world(makeStore);
       const appt = await w.create(w.a);
+      const groupAppointment = await w.create(w.a, {
+        workspaceId: w.company.id,
+        visibility: 'WORKSPACE',
+        destinations: [{ destinationId: w.group.id, contentPolicy: 'FULL' }],
+      });
       await w.engine('DISABLED').tick();
       const o = await w.as(w.owner);
       const r = await o.post(`/api/v1/admin/users/${w.alice.id}/status`, { action: 'suspend' });
@@ -390,6 +450,11 @@ export function defineEp03(
       let rows = await w.deliveries(appt.id);
       assert.ok(
         rows.every((x) => x.status === 'SUPPRESSED' && x.reasonCode === 'recipient-inactive'),
+      );
+      const groupRows = await w.deliveries(groupAppointment.id);
+      assert.equal(groupRows.length, 3);
+      assert.ok(
+        groupRows.every((x) => x.status === 'SUPPRESSED' && x.reasonCode === 'creator-inactive'),
       );
       assert.equal(
         (await o.post(`/api/v1/admin/users/${w.alice.id}/status`, { action: 'reinstate' }))
@@ -402,6 +467,78 @@ export function defineEp03(
         rows.every((x) => x.status === 'SUPPRESSED'),
         'not revived after reinstatement',
       );
+      assert.ok((await w.deliveries(groupAppointment.id)).every((x) => x.status === 'SUPPRESSED'));
+      assert.equal((await w.a.get('/api/auth/session')).statusCode, 401);
+    });
+
+    it('dispatch and restart consume zero quota for pending appointments cancelled or bills paid before send', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      const bill = await w.create(w.a, {
+        kind: 'BILL',
+        bill: { amount: '450' },
+        allDay: true,
+        startTime: null,
+        endTime: null,
+        reminders: [{ kind: 'CALENDAR', dayOffset: -1, localTime: '18:00', enabled: true }],
+      });
+      const e = w.engine('LIVE_TEST');
+      await e.tick();
+      assert.equal(byFire(await w.deliveries(appt.id), PREV_DAY).status, 'PENDING');
+      assert.equal(byFire(await w.deliveries(bill.id), PREV_DAY).status, 'PENDING');
+      assert.equal(
+        (await w.a.post(`/api/v1/appointments/${appt.id}/cancel`, { version: appt.version }))
+          .statusCode,
+        200,
+      );
+      assert.equal(
+        (
+          await w.a.post(`/api/v1/appointments/${bill.id}/payment`, {
+            version: bill.version,
+            status: 'PAID',
+          })
+        ).statusCode,
+        200,
+      );
+      w.at(PREV_DAY);
+      await e.refreshQuota();
+      await e.tick();
+      await w.engine('LIVE_TEST', {}, w.s, 'restart').tick();
+      assert.equal(
+        byFire(await w.deliveries(appt.id), PREV_DAY).reasonCode,
+        'appointment-cancelled',
+      );
+      assert.equal(byFire(await w.deliveries(bill.id), PREV_DAY).reasonCode, 'bill-paid');
+      assert.equal(w.pusher.calls.length, 0);
+      const quota = await w.s.getQuotaMonth('2026-11');
+      assert.deepEqual([quota?.reserved, quota?.committedTotal], [0, 0]);
+      await w.h.close();
+    });
+
+    it('emergency stop during transport keeps the in-flight outcome and blocks the remaining claim', async () => {
+      const w = await world(makeStore);
+      const a = await w.create(w.a);
+      const b = await w.create(w.a);
+      w.at(PREV_DAY);
+      const owner = await w.as(w.owner);
+      w.pusher.onPush = async () => {
+        const stopped = await owner.post('/api/v1/admin/notifications/control', {
+          action: 'emergency-stop',
+          reason: 'ตรวจพบเหตุฉุกเฉิน',
+        });
+        assert.equal(stopped.statusCode, 200);
+      };
+      const engine = w.engine('LIVE_TEST');
+      await engine.refreshQuota();
+      await engine.tick();
+      const statuses = [a, b].map(
+        async (item) => byFire(await w.deliveries(item.id), PREV_DAY).status,
+      );
+      assert.deepEqual((await Promise.all(statuses)).sort(), ['ACCEPTED', 'PENDING']);
+      assert.equal(w.pusher.calls.length, 1);
+      assert.equal((await w.engine('LIVE_TEST', {}, w.s, 'worker-2').tick()).claimed, 0);
+      assert.equal((await w.s.getControl())?.state, 'EMERGENCY_STOP');
+      await w.h.close();
     });
 
     it('send-time eligibility: revoked creator, unlinked group and privacy-safe group content', async () => {
@@ -567,6 +704,11 @@ export function defineEp03(
       assert.equal(d.status, 'ACCEPTED');
       assert.equal(d.httpStatus, 409);
       assert.equal(w.pusher.calls[0]?.retryKey, w.pusher.calls[1]?.retryKey, 'same retry key');
+      assert.deepEqual(
+        w.pusher.calls[0]?.messages,
+        w.pusher.calls[1]?.messages,
+        'same provider request',
+      );
       const m = await w.s.getQuotaMonth('2026-11');
       assert.equal(m?.committedTotal, 1, 'charged exactly once');
 
@@ -777,6 +919,64 @@ export function defineEp03(
       assert.equal(w.pusher.calls.length, 0);
     });
 
+    it('a signed webhook effect and its dedupe key roll back together before redelivery', async () => {
+      const store = await makeStore();
+      const h = await createHarness({ store });
+      const userId = `U${'3'.repeat(32)}`;
+      const body = JSON.stringify({
+        destination: BOT_ID,
+        events: [
+          {
+            webhookEventId: '01FLOWROLLBACKFOLLOW',
+            type: 'follow',
+            timestamp: h.clock.t,
+            source: { type: 'user', userId },
+          },
+        ],
+      });
+      const send = () =>
+        h.app.inject({
+          method: 'POST',
+          url: '/api/line/webhook',
+          headers: {
+            'content-type': 'application/json',
+            'x-line-signature': lineSignature(CHANNEL_SECRET, body),
+          },
+          payload: body,
+        });
+      const transaction = store.transaction.bind(store);
+      let failedWrites = 0;
+      store.transaction = (work) =>
+        transaction(async (tx) => {
+          const appendAudit = tx.appendAudit;
+          tx.appendAudit = async () => {
+            failedWrites += 1;
+            throw new Error('Synthetic webhook audit failure');
+          };
+          try {
+            return await work(tx);
+          } finally {
+            tx.appendAudit = appendAudit;
+          }
+        });
+      try {
+        try {
+          const failed = await send();
+          assert.equal(failed.statusCode, 500);
+          assert.equal(failed.json().error.code, 'WEBHOOK_PROCESSING_FAILED');
+          assert.equal(failedWrites, 1);
+          assert.equal(await store.getLineFriend(userId), null);
+        } finally {
+          store.transaction = transaction;
+        }
+        assert.deepEqual((await send()).json(), { ok: true, received: 1, duplicates: 0 });
+        assert.equal((await store.getLineFriend(userId))?.status, 'FOLLOWING');
+        assert.deepEqual((await send()).json(), { ok: true, received: 0, duplicates: 1 });
+      } finally {
+        await h.close();
+      }
+    });
+
     it('webhook: follow/unfollow registry, duplicates, out-of-order events and group join stay pending', async () => {
       const w = await world(makeStore);
       const send = (events: unknown[]) => {
@@ -833,6 +1033,29 @@ export function defineEp03(
       const g = await w.s.getDestinationByTarget(groupId(99));
       assert.equal(g?.status, 'PENDING', 'joined groups are never auto-approved');
       assert.equal(g?.workspaceId, null);
+      const lifecycle = (type: 'join' | 'leave', sequence: number, timestamp: number) => ({
+        type,
+        webhookEventId: `01FLOWGROUPORDER${sequence}`,
+        timestamp,
+        source: { type: 'group', groupId: groupId(100) },
+      });
+      assert.equal(
+        (await send([lifecycle('leave', 1, t0 + 1000), lifecycle('join', 2, t0)])).statusCode,
+        200,
+      );
+      assert.equal((await w.s.getDestinationByTarget(groupId(100)))?.status, 'REMOVED');
+      assert.equal(
+        (await send([lifecycle('join', 3, t0 + 2000), lifecycle('leave', 4, t0 + 1500)]))
+          .statusCode,
+        200,
+      );
+      assert.equal((await w.s.getDestinationByTarget(groupId(100)))?.status, 'PENDING');
+      const parallel = await Promise.all([
+        send([{ ...follow, webhookEventId: '01FLOWCONCURRENTFOLLOW', timestamp: t0 + 2000 }]),
+        send([{ ...older, webhookEventId: '01FLOWCONCURRENTBLOCK', timestamp: t0 + 3000 }]),
+      ]);
+      assert.ok(parallel.every((response) => response.statusCode === 200));
+      assert.equal((await w.s.getLineFriend(user))?.status, 'BLOCKED');
       // Admin friends view: masked ids only, registry counts measured.
       const o = await w.as(w.owner);
       const fr = (await o.get('/api/v1/admin/friends')).json();
@@ -881,6 +1104,45 @@ export function defineEp03(
       // The creator sees delivery state on her own appointment.
       const mine = (await w.a.get(`/api/v1/appointments/${appt.id}`)).json();
       assert.ok(mine.reminders.every((r: { deliveries: unknown[] }) => r.deliveries.length === 1));
+    });
+
+    it('exchanging an older verified token cannot renew the privileged login window', async () => {
+      const start = Date.parse('2026-11-26T01:00:00Z');
+      const h = await createHarness({
+        store: await makeStore(),
+        start,
+        verifier: {
+          async verify(token) {
+            const result = await fakeVerifier.verify(token);
+            if (result.ok) result.identity.iat = start / 1000;
+            return result;
+          },
+        },
+      });
+      try {
+        const owner = await seedUser(h.store, 321, { globalRole: 'OWNER' });
+        const client = h.client();
+        assert.equal((await client.login(owner.token)).statusCode, 200);
+        assert.equal(
+          (
+            await client.post('/api/v1/admin/notifications/control', {
+              action: 'pause',
+              reason: 'ตรวจสอบระบบ',
+            })
+          ).statusCode,
+          200,
+        );
+        h.clock.t += 15 * MIN;
+        assert.equal((await client.login(owner.token)).statusCode, 200);
+        const denied = await client.post('/api/v1/admin/notifications/control', {
+          action: 'resume',
+          reason: 'ตรวจสอบแล้ว',
+        });
+        assert.equal(denied.statusCode, 403);
+        assert.equal(denied.json().error.code, 'REAUTH_REQUIRED');
+      } finally {
+        await h.close();
+      }
     });
 
     it('redacted delivery, plan and activity rows never reveal that a private item is a bill', async () => {
@@ -937,7 +1199,8 @@ export function defineEp03(
           await e1.tick();
           w.at(PREV_DAY);
           await e1.refreshQuota();
-          await Promise.all([e1.tick(), e2.tick(), e1.tick(), e2.tick()]);
+          const overlap = await Promise.allSettled([e1.tick(), e2.tick(), e1.tick(), e2.tick()]);
+          for (const result of overlap) if (result.status === 'rejected') throw result.reason;
           // Whatever a round left (timing-dependent), later rounds finish; safety is the point.
           for (let i = 0; i < 4; i++) await Promise.all([e1.tick(), e2.tick()]);
           const rows = (await w.deliveries()).filter((r) => r.fireAt.toISOString() === PREV_DAY);
@@ -949,6 +1212,7 @@ export function defineEp03(
           assert.deepEqual([m?.reserved, m?.committedTotal], [0, 4]);
         } finally {
           await other.close();
+          await w.h.close();
         }
       });
   });

@@ -260,6 +260,13 @@ export interface WorkerStateDto {
   lastReconcileAt: string | null;
   lastProviderSuccessAt: string | null;
   lastErrorClass: string | null;
+  clock: {
+    status: 'healthy' | 'degraded' | 'unavailable' | 'stale' | 'not-configured' | 'unknown';
+    checkedAt: string | null;
+    offsetMs: number | null;
+    ageSeconds: number | null;
+    safeToDispatch: boolean;
+  };
   liveTest: { cap: number; used: number; until: string | null; allowList: number } | null;
 }
 
@@ -276,11 +283,11 @@ export interface HealthDto {
   };
   worker: WorkerStateDto;
   notificationEngine: {
-    control: ControlState;
-    queueDepth: number;
-    dueNow: number;
+    control: ControlState | 'unknown';
+    queueDepth: number | null;
+    dueNow: number | null;
     oldestDueAgeSeconds: number | null;
-    retryPending: number;
+    retryPending: number | null;
     lastAcceptedAt: string | null;
   };
   webhook: { lastEventAt: string | null; events24h: number };

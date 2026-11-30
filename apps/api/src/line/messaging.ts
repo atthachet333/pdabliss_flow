@@ -89,6 +89,7 @@ export interface MessagingClientOptions {
   maxRetries?: number;
   baseDelayMs?: number;
   sleep?: (ms: number) => Promise<void>;
+  quotaFetch?: FetchLike;
 }
 
 const MAX_RETRY_DELAY_MS = 5000;
@@ -109,9 +110,16 @@ export function createLineMessagingReader(opts: MessagingClientOptions): LineMes
       let res: Response | null = null;
       let kind: LineApiErrorKind | null = null;
       try {
-        res = await fetchImpl(`${baseUrl}${path}`, {
+        const request =
+          path.startsWith('/v2/bot/message/quota') && opts.quotaFetch ? opts.quotaFetch : fetchImpl;
+        res = await request(`${baseUrl}${path}`, {
           method: 'GET',
-          headers: { authorization: `Bearer ${opts.accessToken}`, accept: 'application/json' },
+          headers: {
+            authorization: `Bearer ${opts.accessToken}`,
+            accept: 'application/json',
+            'cache-control': 'no-cache',
+          },
+          redirect: 'error',
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (err) {
@@ -171,7 +179,7 @@ export function createLineMessagingReader(opts: MessagingClientOptions): LineMes
       return (await getJson(`/v2/bot/profile/${userId}`, profileSchema)).displayName;
     },
     getFollowerInsight: (date) => {
-      if (!/^d{8}$/.test(date)) throw new LineApiError('invalid-response', null, 0);
+      if (!/^\d{8}$/.test(date)) throw new LineApiError('invalid-response', null, 0);
       return getJson(`/v2/bot/insight/followers?date=${date}`, followersSchema);
     },
   };

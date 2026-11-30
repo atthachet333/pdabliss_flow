@@ -21,6 +21,7 @@ import {
   type ControlRow,
   type DeliveryPatch,
   type DeliveryQuery,
+  type DeliverySuppressionScope,
   type DeliveryRow,
   type DeliveryStatus,
   type DueReminderRow,
@@ -854,6 +855,7 @@ export class MemoryStore implements Store {
   async listAudit(q: {
     workspaceId?: string;
     resourceTypes?: string[];
+    excludeResourceTypes?: string[];
     limit: number;
     offset?: number;
   }) {
@@ -861,7 +863,8 @@ export class MemoryStore implements Store {
       .filter(
         (a) =>
           (!q.workspaceId || a.workspaceId === q.workspaceId) &&
-          (!q.resourceTypes || q.resourceTypes.includes(a.resourceType)),
+          (!q.resourceTypes || q.resourceTypes.includes(a.resourceType)) &&
+          !q.excludeResourceTypes?.includes(a.resourceType),
       )
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .slice(q.offset ?? 0, (q.offset ?? 0) + q.limit)
@@ -940,6 +943,29 @@ export class MemoryStore implements Store {
       .slice(q.offset ?? 0, (q.offset ?? 0) + q.limit)
       .map(clone);
   }
+  async suppressDeliveries(scope: DeliverySuppressionScope, reason: string, now: Date) {
+    let count = 0;
+    for (const d of this.s.deliveries.values()) {
+      if (d.status !== 'PENDING' && d.status !== 'RETRY_PENDING' && d.status !== 'CLAIMED')
+        continue;
+      if (scope.workspaceId && d.workspaceId !== scope.workspaceId) continue;
+      const matches =
+        'destinationId' in scope
+          ? d.destinationId === scope.destinationId
+          : this.s.appointments.get(d.appointmentId)?.createdByUserId === scope.creatorId;
+      if (!matches) continue;
+      Object.assign(d, {
+        status: d.maybeSent ? 'DELIVERY_UNCERTAIN' : 'SUPPRESSED',
+        reasonCode: reason,
+        leaseOwner: null,
+        leaseUntil: null,
+        completedAt: now,
+        updatedAt: now,
+      });
+      count += 1;
+    }
+    return count;
+  }
   async countDeliveries(
     q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
   ) {
@@ -990,11 +1016,19 @@ export class MemoryStore implements Store {
       if (d.liveSession === liveSession && statuses.includes(d.status)) n += d.estimatedCost ?? 0;
     return n;
   }
-  async sumDeliveryCost(q: { statuses: DeliveryStatus[]; since: Date }) {
+  async sumDeliveryCost(q: {
+    statuses: DeliveryStatus[];
+    since: Date;
+    includeAmbiguousRetries?: boolean;
+  }) {
     let jobs = 0;
     let cost = 0;
     for (const d of this.s.deliveries.values())
-      if (q.statuses.includes(d.status) && (d.completedAt ?? d.updatedAt) >= q.since) {
+      if (
+        (q.statuses.includes(d.status) ||
+          (q.includeAmbiguousRetries && d.status === 'RETRY_PENDING' && d.maybeSent)) &&
+        d.updatedAt >= q.since
+      ) {
         jobs += 1;
         cost += d.estimatedCost ?? 0;
       }
@@ -1063,6 +1097,17 @@ export class MemoryStore implements Store {
   async upsertLineFriend(row: LineFriendRow) {
     const existing = this.s.friends.get(row.lineUserId);
     this.s.friends.set(row.lineUserId, clone({ ...row, id: existing?.id ?? row.id }));
+  }
+  async updateLineFriendProfile(lineUserId: string, eventAt: Date, name: string, observedAt: Date) {
+    const row = await this.getLineFriend(lineUserId);
+    if (row?.status === 'FOLLOWING' && row.lastEventAt.getTime() === eventAt.getTime()) {
+      await this.upsertLineFriend({
+        ...row,
+        displayName: name,
+        profileObservedAt: observedAt,
+        updatedAt: observedAt,
+      });
+    }
   }
   async listLineFriends(q: {
     lineUserIds?: string[];

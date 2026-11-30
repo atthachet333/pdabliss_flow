@@ -111,6 +111,11 @@ function reader(handler: Parameters<typeof mockFetch>[0], maxRetries = 2) {
 }
 
 describe('LINE Messaging API adapter (read-only)', () => {
+  it('requests follower insight for a numeric calendar date', async () => {
+    const { r, calls } = reader(() => jsonResponse(200, { status: 'ready', followers: 9 }));
+    assert.deepEqual(await r.getFollowerInsight?.('20261130'), { status: 'ready', followers: 9 });
+    assert.match(calls[0]?.url ?? '', /\/insight\/followers\?date=20261130$/);
+  });
   it('parses bot info, quota and consumption with a bearer token', async () => {
     const { r, calls } = reader((url) => {
       if (url.endsWith('/v2/bot/info'))

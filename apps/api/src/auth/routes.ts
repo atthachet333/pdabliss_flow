@@ -143,13 +143,9 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
     if (!parsed.success)
       return reply.code(400).send(err('VALIDATION_ERROR', 'Request validation failed'));
 
-    // Session fixation defence: any session presented with a login attempt is ended.
-    await deps.sessions.end(readSessionCookie(request, deps.cookie) ?? null, 'REPLACED');
-
     const result = await deps.verifier.verify(parsed.data.idToken);
     if (!result.ok) {
       request.log.info({ outcome: `id-token-${result.reason}` }, 'auth.login');
-      clearSessionCookie(reply, deps.cookie);
       if (result.reason === 'upstream')
         return reply
           .code(503)
@@ -164,7 +160,11 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthDeps): void {
       deps.config.line.loginChannelId as string,
     );
     const actor = (await loadActor(deps.store, user.id)) as Actor;
-    const { sessionId, session } = await deps.sessions.create(user.id);
+    const { sessionId, session } = await deps.sessions.create(
+      user.id,
+      new Date(result.identity.iat * 1000),
+      readSessionCookie(request, deps.cookie) ?? null,
+    );
     const expiresAt = deps.sessions.expiresAt(session);
     setSessionCookie(
       reply,

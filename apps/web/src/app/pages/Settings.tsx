@@ -84,7 +84,7 @@ export function SettingsPage() {
       <Button icon={LogOut} block onClick={() => setConfirm(true)}>
         ออกจากระบบ
       </Button>
-      <p className="f-hint center">PDA BLISS FLOW · EP02 (ช่วงพัฒนา)</p>
+      <p className="f-hint center">PDA BLISS FLOW</p>
       <Confirm
         open={confirm}
         title="ออกจากระบบ?"

@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import Fastify from 'fastify';
 import { buildApp } from '../src/app.js';
-import { lineSignature, WEBHOOK_BODY_LIMIT } from '../src/line/webhook.js';
+import {
+  lineSignature,
+  registerWebhookRoute,
+  WEBHOOK_BODY_LIMIT,
+  WebhookRecorder,
+} from '../src/line/webhook.js';
 import { MemoryStore } from '../src/store/memory.js';
 import {
   BOT_ID,
@@ -54,6 +60,50 @@ function post(
 }
 
 describe('LINE webhook security', () => {
+  it('returns a retryable response when processing exceeds the budget and accepts redelivery', async () => {
+    const app = Fastify();
+    const processed = new Set<string>();
+    let release: () => void = () => undefined;
+    let done: Promise<void> = Promise.resolve();
+    let first = true;
+    registerWebhookRoute(app, {
+      channelSecret: CHANNEL_SECRET,
+      resolveBotUserId: async () => BOT_ID,
+      responseBudgetMs: 20,
+      recorder: new WebhookRecorder(),
+      persistence: {
+        async process(input) {
+          const id = input.eventId as string;
+          if (first) {
+            first = false;
+            done = new Promise<void>((resolve) => {
+              release = () => {
+                processed.add(id);
+                resolve();
+              };
+            });
+            await done;
+            return 'new';
+          }
+          return processed.has(id) ? 'duplicate' : 'new';
+        },
+      },
+    });
+    const body = JSON.stringify({ destination: BOT_ID, events: [event('follow'), event('leave')] });
+    try {
+      const response = await post(app, body);
+      assert.equal(response.statusCode, 503);
+      assert.equal(response.json().error.code, 'WEBHOOK_RETRY');
+      assert.equal(processed.size, 0);
+      release();
+      await done;
+      const retry = await post(app, body);
+      assert.deepEqual(retry.json(), { ok: true, received: 1, duplicates: 1 });
+    } finally {
+      release();
+      await app.close();
+    }
+  });
   it('accepts the verification request (empty events) with a correct signature', async () => {
     const { app } = await makeApp();
     const res = await post(app, JSON.stringify({ destination: BOT_ID, events: [] }));
@@ -109,6 +159,11 @@ describe('LINE webhook security', () => {
       pad: 'x'.repeat(WEBHOOK_BODY_LIMIT),
     });
     assert.equal((await post(app, big)).statusCode, 413);
+    const tooMany = JSON.stringify({
+      destination: BOT_ID,
+      events: Array.from({ length: 101 }, () => event('message')),
+    });
+    assert.equal((await post(app, tooMany)).statusCode, 400);
     const text = 'destination=x';
     assert.equal(
       (await post(app, text, lineSignature(CHANNEL_SECRET, text), 'text/plain')).statusCode,

@@ -85,6 +85,9 @@ export async function main(argv: string[]): Promise<number> {
   process.on('SIGINT', () => stop('SIGINT'));
   process.on('SIGTERM', () => stop('SIGTERM'));
   process.on('SIGBREAK', () => stop('SIGBREAK'));
+  process.on('message', (message) => {
+    if (message === 'shutdown') stop('IPC shutdown');
+  });
 
   let lastQuota = 0;
   let lastSeries = 0;
@@ -113,7 +116,7 @@ export async function main(argv: string[]): Promise<number> {
         log('warn', 'tick failed', { errClass: e instanceof Error ? e.name : 'unknown', failures });
       }
       await runtime.heartbeat({}).catch(() => undefined);
-      if (once) break;
+      if (once || stopping) break;
       // Back off on repeated failures (database down), never spin.
       const delay = Math.min(config.pollMs * 2 ** Math.min(failures, 4), 300_000);
       await new Promise<void>((r) => {

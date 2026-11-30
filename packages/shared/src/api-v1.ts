@@ -278,3 +278,4 @@ export interface PageDto<T> {
 export interface ApiErrorDto {
   error: { code: string; message: string; requestId: string; details?: Record<string, unknown> };
 }
+export const RECENT_LINE_LOGIN_MS = 15 * 60_000;

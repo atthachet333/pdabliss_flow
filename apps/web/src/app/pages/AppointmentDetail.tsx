@@ -55,7 +55,7 @@ export function AppointmentDetailPage() {
   const [run, busy, error] = useAction();
 
   return (
-    <Page title="รายละเอียดนัดหมาย" back="/today">
+    <Page title={load.data?.kind === 'BILL' ? 'รายละเอียดบิล' : 'รายละเอียดนัดหมาย'} back="/today">
       <Loaded load={load}>
         {(a) => {
           const cancelled = a.status === 'CANCELLED';
@@ -142,10 +142,13 @@ export function AppointmentDetailPage() {
                     : []),
                   [
                     'สร้างโดย',
-                    a.mine ? (
+                    a.creator ? (
+                      <MemberMark
+                        name={a.mine ? 'คุณ' : a.creator.displayName}
+                        color={a.creator.color}
+                      />
+                    ) : a.mine ? (
                       <span>คุณ</span>
-                    ) : a.creator ? (
-                      <MemberMark name={a.creator.displayName} color={a.creator.color} />
                     ) : (
                       <span className="f-name">{a.createdBy.displayName}</span>
                     ),
@@ -179,7 +182,7 @@ export function AppointmentDetailPage() {
                 </Link>
                 {a.canEdit && !cancelled ? (
                   <Button variant="danger" icon={Ban} onClick={() => setConfirm(true)}>
-                    ยกเลิกนัด
+                    {a.kind === 'BILL' ? 'ยกเลิกบิล' : 'ยกเลิกนัด'}
                   </Button>
                 ) : null}
               </div>
@@ -189,35 +192,37 @@ export function AppointmentDetailPage() {
               </h3>
               {a.reminders.length ? (
                 <ul className="rem__list">
-                  {a.reminders.map((r) => (
-                    <li
-                      key={r.index}
-                      className={`rem__item${r.status !== 'SCHEDULED' ? ' rem__item--off' : ''}`}
-                    >
-                      <span className="rem__label">{r.labelTh}</span>
-                      <span className="rem__when f-num">
-                        {r.fireAt ? fireText(r.fireAt) : ''}
-                        <span className="tag tag--muted">{REMINDER_STATUS_TEXT[r.status]}</span>
-                      </span>
-                      {r.deliveries?.length
-                        ? r.deliveries.map((d) => {
-                            const dest = a.destinations.find((x) => x.id === d.destinationId);
-                            return (
-                              <span key={d.destinationId} className="rem-deliv">
-                                {dest ? `${dest.label}: ` : ''}
-                                {d.status === 'SUPPRESSED' && d.reason === 'bill-paid'
-                                  ? 'ชำระแล้ว — ไม่ส่งแจ้งเตือน'
-                                  : DELIVERY_STATUS_LABEL_TH[d.status]}
-                                {d.reason && d.reason !== 'bill-paid' && d.status !== 'ACCEPTED'
-                                  ? ` · ${DELIVERY_REASON_LABEL_TH[d.reason as keyof typeof DELIVERY_REASON_LABEL_TH] ?? d.reason}`
-                                  : ''}
-                                {d.at && d.status === 'ACCEPTED' ? ` · ${fireText(d.at)}` : ''}
-                              </span>
-                            );
-                          })
-                        : null}
-                    </li>
-                  ))}
+                  {a.reminders
+                    .toSorted((a, b) => (a.fireAt ?? '\uffff').localeCompare(b.fireAt ?? '\uffff'))
+                    .map((r) => (
+                      <li
+                        key={r.index}
+                        className={`rem__item${r.status !== 'SCHEDULED' ? ' rem__item--off' : ''}`}
+                      >
+                        <span className="rem__label">{r.labelTh}</span>
+                        <span className="rem__when f-num">
+                          {r.fireAt ? fireText(r.fireAt) : ''}
+                          <span className="tag tag--muted">{REMINDER_STATUS_TEXT[r.status]}</span>
+                        </span>
+                        {r.deliveries?.length
+                          ? r.deliveries.map((d) => {
+                              const dest = a.destinations.find((x) => x.id === d.destinationId);
+                              return (
+                                <span key={d.destinationId} className="rem-deliv">
+                                  {dest ? `${dest.label}: ` : ''}
+                                  {d.status === 'SUPPRESSED' && d.reason === 'bill-paid'
+                                    ? 'ชำระแล้ว — ไม่ส่งแจ้งเตือน'
+                                    : DELIVERY_STATUS_LABEL_TH[d.status]}
+                                  {d.reason && d.reason !== 'bill-paid' && d.status !== 'ACCEPTED'
+                                    ? ` · ${DELIVERY_REASON_LABEL_TH[d.reason as keyof typeof DELIVERY_REASON_LABEL_TH] ?? d.reason}`
+                                    : ''}
+                                  {d.at && d.status === 'ACCEPTED' ? ` · ${fireText(d.at)}` : ''}
+                                </span>
+                              );
+                            })
+                          : null}
+                      </li>
+                    ))}
                 </ul>
               ) : (
                 <p className="f-hint">ไม่มีการแจ้งเตือน</p>
@@ -260,7 +265,9 @@ export function AppointmentDetailPage() {
 
               <Confirm
                 open={confirm}
-                title={a.series ? 'ยกเลิกรายการทำซ้ำ?' : 'ยกเลิกนัดหมายนี้?'}
+                title={
+                  a.series ? 'ยกเลิกรายการทำซ้ำ?' : a.kind === 'BILL' ? 'ยกเลิกบิลนี้?' : 'ยกเลิกนัดหมายนี้?'
+                }
                 body={
                   <p>
                     “<span className="f-name">{a.title}</span>” จะถูกย้ายไปที่ “ยกเลิกแล้ว”

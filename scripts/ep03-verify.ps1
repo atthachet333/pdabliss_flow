@@ -30,13 +30,17 @@
   credentials, real messages, commits, pushes, killing other processes, touching pdabliss_flow.
 #>
 [CmdletBinding()]
-param([switch]$SkipInstall)
+param(
+  [switch]$SkipInstall,
+  [switch]$CheckOnly,
+  [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$EvidenceName = 'ep03'
+)
 
 $ErrorActionPreference = 'Continue'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ProjectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 Set-Location -LiteralPath $ProjectRoot
-$Qa = Join-Path $ProjectRoot '.qa\ep03'
+$Qa = Join-Path (Join-Path $ProjectRoot '.qa') $EvidenceName
 if (-not (Test-Path -LiteralPath $Qa)) { New-Item -ItemType Directory -Path $Qa -Force | Out-Null }
 $Summary = Join-Path $Qa 'summary.txt'
 "EP03 verification run: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')" | Out-File -LiteralPath $Summary -Encoding utf8
@@ -143,10 +147,10 @@ if (-not $haveDb) {
 
 # ------------------------------------------------------------------ V05-V07
 Invoke-Step 'V05' 'v05-typecheck' 'npm.cmd run typecheck' | Out-Null
-Invoke-Step 'V06' 'v06-format-apply' 'npm.cmd run format' | Out-Null
+if (-not $CheckOnly) { Invoke-Step 'V06' 'v06-format-apply' 'npm.cmd run format' | Out-Null }
 Invoke-Step 'V06' 'v06-format-check' 'npm.cmd run format:check' | Out-Null
 $v1Hash = (Get-FileHash -LiteralPath 'apps/api/src/http/v1.ts').Hash
-Invoke-Step 'V06' 'v06-format-apply-repeat' 'npm.cmd run format' | Out-Null
+if (-not $CheckOnly) { Invoke-Step 'V06' 'v06-format-apply-repeat' 'npm.cmd run format' | Out-Null }
 Invoke-Step 'V06' 'v06-format-check-repeat' 'npm.cmd run format:check' | Out-Null
 Write-Result 'V06' 'v1.ts SHA-256 unchanged on second formatting pass' ([int]($v1Hash -ne (Get-FileHash -LiteralPath 'apps/api/src/http/v1.ts').Hash))
 Invoke-Step 'V06' 'v06-lint' 'npm.cmd run lint' | Out-Null
@@ -287,7 +291,7 @@ try {
     Invoke-StartupRefusal $noFile $tmp
   } else { Smoke-Log 'Phases B and C BLOCKED: no TEST_DATABASE_URL.' }
 } finally { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-if ($haveDb) { Write-Result 'V11' 'local smoke: self-test + A (fail-closed) + B (test DB) + C (DB down) - see .qa\ep03\v11-smoke.log' $script:smokeFail }
+if ($haveDb) { Write-Result 'V11' "local smoke: self-test + A (fail-closed) + B (test DB) + C (DB down) - see .qa\$EvidenceName\v11-smoke.log" $script:smokeFail }
 else { Write-Result 'V11' 'local smoke: phase A ran; B/C need the test database' $script:smokeFail 'BLOCKED' }
 
 # ------------------------------------------------------------------ V12 worker smoke (TEST DB)

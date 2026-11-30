@@ -32,7 +32,6 @@ import {
   toLocalDateString,
   zonedLocalToUtc,
 } from '@flow/shared';
-import { readControl } from '../notifications/engine.js';
 import { dedupeKey } from '../notifications/engine.js';
 import { NotificationAdminService, safeReason } from './notifications.js';
 import type { Clock } from '../core/context.js';
@@ -647,13 +646,13 @@ export class OperationsService {
       database = { status: 'unavailable', latencyMs: null };
     }
     const worker = await this.notificationAdmin.worker().catch(() => null);
-    const control = await readControl(this.store, now).catch(() => null);
+    const control = await this.store.getControl().catch(() => undefined);
     const queue = await this.store
       .countDeliveries({ statuses: ['PENDING', 'RETRY_PENDING', 'CLAIMED', 'SENDING'] })
-      .catch(() => ({}) as Partial<Record<DeliveryStatus, number>>);
+      .catch(() => null);
     const due = await this.store
       .countDeliveries({ statuses: ['PENDING', 'RETRY_PENDING'], dueBefore: now })
-      .catch(() => ({}) as Partial<Record<DeliveryStatus, number>>);
+      .catch(() => null);
     const oldest = await this.store.oldestDue(now).catch(() => null);
     const webhook = await this.store
       .webhookStats(new Date(now.getTime() - 86_400_000))
@@ -673,18 +672,17 @@ export class OperationsService {
         login: this.flags.login ? 'configured' : 'not-configured',
         messagingRead: this.flags.messagingRead ? 'configured' : 'not-configured',
         webhook: this.flags.webhook ? 'configured' : 'not-configured',
-        outbound:
-          worker && worker.status !== 'not-running' && worker.mode ? worker.mode : 'unknown',
+        outbound: worker && worker.status === 'running' && worker.mode ? worker.mode : 'unknown',
       },
       worker: worker ?? (await import('./notifications.js')).workerState([], now),
       notificationEngine: {
-        control: control?.state ?? 'RUNNING',
-        queueDepth: sum(queue),
-        dueNow: sum(due),
+        control: control === undefined ? 'unknown' : (control?.state ?? 'RUNNING'),
+        queueDepth: queue ? sum(queue) : null,
+        dueNow: due ? sum(due) : null,
         oldestDueAgeSeconds: oldest
           ? Math.max(0, Math.round((now.getTime() - oldest.getTime()) / 1000))
           : null,
-        retryPending: queue.RETRY_PENDING ?? 0,
+        retryPending: queue ? (queue.RETRY_PENDING ?? 0) : null,
         lastAcceptedAt:
           (await this.store.lastAcceptedAt().catch(() => null))?.toISOString() ?? null,
       },

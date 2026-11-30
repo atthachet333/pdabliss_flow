@@ -36,7 +36,7 @@ export function TodayPage() {
           return (
             <>
               <div className="hero">
-                <SallyImage expression={next ? 'reminder' : 'default'} size={72} decorative />
+                <SallyImage expression={next ? 'reminder' : 'default'} size={56} decorative />
                 <div>
                   <p className="hero__date">{dt.long}</p>
                   {/* RD04: a real space between the Thai honorific and the LINE name, which wraps on its own. */}
@@ -47,13 +47,14 @@ export function TodayPage() {
                   <p className="hero__line">
                     {next ? (
                       <>
-                        นัดถัดไป <strong className="f-name">{next.title}</strong> · {whenText(next)}
+                        {next.kind === 'BILL' ? 'บิลถัดไป' : 'นัดถัดไป'}{' '}
+                        <strong className="f-name">{next.title}</strong> · {whenText(next)}
                         {next.startAt
                           ? ` (${describeTimeUntilThai(new Date(next.startAt), new Date())})`
                           : ''}
                       </>
                     ) : (
-                      'ยังไม่มีนัดหมายที่กำลังจะถึงค่ะ'
+                      'ยังไม่มีรายการที่กำลังจะถึงค่ะ'
                     )}
                   </p>
                 </div>
@@ -61,7 +62,7 @@ export function TodayPage() {
               <div className="stat-row">
                 <div className="stat">
                   <span className="stat__n f-num">{today.length}</span>
-                  <span className="stat__l">นัดวันนี้</span>
+                  <span className="stat__l">รายการวันนี้</span>
                 </div>
                 <div className="stat">
                   <span className="stat__n f-num">{upcoming.length}</span>
@@ -69,13 +70,13 @@ export function TodayPage() {
                 </div>
                 <div className="stat">
                   <span className="stat__n f-num">{d.reminders.scheduledNext7Days}</span>
-                  <span className="stat__l">เวลาแจ้งเตือนที่คำนวณไว้ใน 7 วัน</span>
+                  <span className="stat__l">แจ้งเตือนใน 7 วัน</span>
                 </div>
               </div>
               {!d.reminders.deliveryEnabled ? (
                 <Notice tone="info">
                   <BellRing aria-hidden className="inline-icon" /> FLOW ตั้งเวลาแจ้งเตือนไว้ให้แล้ว
-                  แต่ขณะนี้ระบบส่งข้อความ LINE ไม่ได้เปิดส่งจริง — สถานะการส่งของแต่ละนัดดูได้ในหน้ารายละเอียด
+                  ขณะนี้ระบบปิดการส่งข้อความ LINE ดูสถานะการส่งของแต่ละรายการได้ในหน้ารายละเอียด
                 </Notice>
               ) : null}
               <h2 className="section-title">วันนี้</h2>
@@ -88,7 +89,7 @@ export function TodayPage() {
               ) : (
                 <Empty
                   title="วันนี้ว่างค่ะ"
-                  body="ไม่มีนัดหมายในวันนี้"
+                  body="ไม่มีรายการในวันนี้"
                   action={
                     <Link className="f-btn f-btn--create" to="/appointments/new">
                       <CalendarPlus aria-hidden /> สร้างนัดหมาย

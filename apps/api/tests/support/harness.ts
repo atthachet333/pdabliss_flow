@@ -60,6 +60,7 @@ export async function createHarness(
     start?: number;
     publicBaseUrl?: string;
     logStream?: BuildAppOptions['logStream'];
+    verifier?: IdTokenVerifier;
   } = {},
 ): Promise<Harness> {
   const store = opts.store ?? new MemoryStore();
@@ -73,7 +74,13 @@ export async function createHarness(
       store,
       ...(opts.logStream ? { logStream: opts.logStream } : {}),
       deps: {
-        verifier: fakeVerifier,
+        verifier: opts.verifier ?? {
+          async verify(token) {
+            const result = await fakeVerifier.verify(token);
+            if (result.ok) result.identity.iat = Math.floor(clock.t / 1000);
+            return result;
+          },
+        },
         messaging: null,
         now: () => clock.t,
         loginLimit: { limit: opts.loginLimit ?? 1000, windowMs: 300_000 },

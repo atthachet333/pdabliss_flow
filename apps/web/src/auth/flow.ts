@@ -20,6 +20,7 @@
  *  - User retries are also debounced (RETRY_COOLDOWN_MS) so rapid taps cannot burn the
  *    server's login budget.
  */
+import { RECENT_LINE_LOGIN_MS } from '@flow/shared';
 import {
   ApiNetworkError,
   ApiRateLimitedError,
@@ -272,7 +273,7 @@ export class AuthController {
 
   /**
    * Fresh LINE verification for sensitive administration (server answered REAUTH_REQUIRED).
-   * A valid LIFF ID token is exchanged again (the server verifies it with LINE and rotates
+   * A recently issued LIFF ID token is exchanged (the server verifies it with LINE and rotates
    * the session); otherwise an external browser goes through a guarded LINE login that
    * returns to `returnPath` (same origin, path only). The LINE app itself cannot be forced to
    * re-login: the user reopens FLOW from LINE. There is no password fallback.
@@ -282,11 +283,19 @@ export class AuthController {
     if (!liff) return 'unavailable';
     const token = liff.isLoggedIn() ? liff.getIDToken() : null;
     const exp = liff.getIdTokenExp();
-    const fresh = !!token && (exp === null || exp * 1000 > this.now() + 30_000);
+    const iat = liff.getIdTokenIssuedAt();
+    const now = this.now();
+    const fresh =
+      !!token &&
+      exp !== null &&
+      exp * 1000 > now + 30_000 &&
+      iat !== null &&
+      now - iat * 1000 < RECENT_LINE_LOGIN_MS;
     if (!fresh) {
       if (liff.isInClient() || !this.deps.guard.allow()) return 'unavailable';
       if (liff.isLoggedIn()) liff.logout();
       const path = returnPath.startsWith('/') && !returnPath.startsWith('//') ? returnPath : '/';
+      if (path.includes('\\')) return 'unavailable';
       liff.login(`${this.deps.location.origin}${path.split(/[?#]/)[0]}`);
       return 'redirecting';
     }

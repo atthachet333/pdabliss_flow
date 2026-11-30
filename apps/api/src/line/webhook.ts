@@ -23,6 +23,7 @@ import { z } from 'zod';
 
 export const WEBHOOK_BODY_LIMIT = 256 * 1024;
 const MAX_EVENTS = 100;
+const WEBHOOK_RESPONSE_BUDGET_MS = 5000;
 /** Webhook event ids are kept 7 days in MariaDB (LINE redelivers within that window). */
 export const WEBHOOK_DEDUPE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RECENT_MAX = 100;
@@ -47,14 +48,9 @@ export function verifyLineSignature(
   rawBody: Buffer,
   header: string | undefined,
 ): boolean {
-  if (!header || header.length > 128) return false;
-  const expected = Buffer.from(lineSignature(secret, rawBody), 'base64');
-  let provided: Buffer;
-  try {
-    provided = Buffer.from(header, 'base64');
-  } catch {
-    return false;
-  }
+  if (!header || header.length !== 44 || !/^[A-Za-z0-9+/]{43}=$/.test(header)) return false;
+  const expected = Buffer.from(lineSignature(secret, rawBody), 'ascii');
+  const provided = Buffer.from(header, 'ascii');
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }
 
@@ -66,7 +62,7 @@ const payloadSchema = z.object({
         .object({
           type: z.string().min(1).max(64),
           webhookEventId: z.string().max(64).optional(),
-          timestamp: z.number().optional(),
+          timestamp: z.number().int().nonnegative().max(253_402_300_799_999).optional(),
           mode: z.string().optional(),
           source: z
             .object({
@@ -134,6 +130,10 @@ export class WebhookRecorder {
         firstSeenAt: existing?.firstSeenAt ?? at,
         updatedAt: at,
       });
+      if (this.groups.size > RECENT_MAX) {
+        const oldest = this.groups.keys().next();
+        if (!oldest.done) this.groups.delete(oldest.value);
+      }
       detail = event.type === 'join' ? 'pending-registration' : 'bot-removed';
     }
 
@@ -200,6 +200,7 @@ export interface WebhookDeps {
   resolveBotUserId: () => Promise<string | null>;
   recorder: WebhookRecorder;
   persistence: WebhookPersistence;
+  responseBudgetMs?: number;
 }
 
 export function registerWebhookRoute(app: FastifyInstance, deps: WebhookDeps): void {
@@ -244,68 +245,93 @@ export function registerWebhookRoute(app: FastifyInstance, deps: WebhookDeps): v
       if (!parsed.success)
         return reply.code(400).send(err('INVALID_PAYLOAD', 'Unexpected payload shape'));
 
-      const expected = await deps.resolveBotUserId();
-      if (!expected) {
-        request.log.error({ outcome: 'destination-unresolved' }, 'line.webhook');
-        return reply.code(503).send(err('DESTINATION_UNRESOLVED', 'Bot identity is not available'));
-      }
-      if (parsed.data.destination !== expected) {
-        request.log.warn({ outcome: 'unexpected-destination' }, 'line.webhook');
-        return reply.code(403).send(err('UNEXPECTED_DESTINATION', 'Unexpected destination'));
-      }
+      const exhausted = new Error('webhook response deadline');
+      let timer: NodeJS.Timeout | undefined;
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(
+          () => reject(exhausted),
+          deps.responseBudgetMs ?? WEBHOOK_RESPONSE_BUDGET_MS,
+        );
+      });
+      try {
+        const expected = await Promise.race([deps.resolveBotUserId(), deadline]);
+        if (!expected) {
+          request.log.error({ outcome: 'destination-unresolved' }, 'line.webhook');
+          return reply
+            .code(503)
+            .send(err('DESTINATION_UNRESOLVED', 'Bot identity is not available'));
+        }
+        if (parsed.data.destination !== expected) {
+          request.log.warn({ outcome: 'unexpected-destination' }, 'line.webhook');
+          return reply.code(403).send(err('UNEXPECTED_DESTINATION', 'Unexpected destination'));
+        }
 
-      let received = 0;
-      let duplicates = 0;
-      for (const event of parsed.data.events) {
-        const eventId = event.webhookEventId;
-        const src = event.source;
-        let outcome: 'new' | 'duplicate';
-        try {
-          outcome = await deps.persistence.process({
-            eventId:
-              typeof eventId === 'string' && eventId.length > 0 && eventId.length <= 40
-                ? eventId
-                : null,
-            type: event.type.slice(0, 40),
-            sourceType: (src?.type ?? 'unknown').slice(0, 16),
-            timestamp: typeof event.timestamp === 'number' ? event.timestamp : null,
-            userId:
-              typeof src?.userId === 'string' && /^U[0-9a-f]{32}$/.test(src.userId)
-                ? src.userId
-                : null,
-            groupId:
-              typeof src?.groupId === 'string' && /^C[0-9a-f]{32}$/.test(src.groupId)
-                ? src.groupId
-                : null,
-            redelivery: event.deliveryContext?.isRedelivery ?? false,
-          });
-        } catch {
-          // Nothing of this event was committed; a non-2xx lets LINE redeliver it.
-          request.log.error(
-            { outcome: 'processing-failed', type: event.type.slice(0, 40) },
+        let received = 0;
+        let duplicates = 0;
+        for (const event of parsed.data.events) {
+          const eventId = event.webhookEventId;
+          const src = event.source;
+          let outcome: 'new' | 'duplicate';
+          try {
+            outcome = await Promise.race([
+              deps.persistence.process({
+                eventId:
+                  typeof eventId === 'string' && eventId.length > 0 && eventId.length <= 40
+                    ? eventId
+                    : null,
+                type: event.type.slice(0, 40),
+                sourceType: (src?.type ?? 'unknown').slice(0, 16),
+                timestamp: typeof event.timestamp === 'number' ? event.timestamp : null,
+                userId:
+                  typeof src?.userId === 'string' && /^U[0-9a-f]{32}$/.test(src.userId)
+                    ? src.userId
+                    : null,
+                groupId:
+                  typeof src?.groupId === 'string' && /^C[0-9a-f]{32}$/.test(src.groupId)
+                    ? src.groupId
+                    : null,
+                redelivery: event.deliveryContext?.isRedelivery ?? false,
+              }),
+              deadline,
+            ]);
+          } catch (error) {
+            if (error === exhausted) throw error;
+            // Nothing of this event was committed; a non-2xx lets LINE redeliver it.
+            request.log.error({ outcome: 'processing-failed' }, 'line.webhook');
+            return reply
+              .code(500)
+              .send(err('WEBHOOK_PROCESSING_FAILED', 'Event processing failed'));
+          }
+          if (outcome === 'duplicate') {
+            duplicates += 1;
+            deps.recorder.countDuplicate();
+            continue;
+          }
+          const rec = deps.recorder.record(event);
+          received += 1;
+          request.log.info(
+            {
+              outcome: 'event',
+              type: rec.type,
+              source: rec.sourceType,
+              ref: rec.sourceRef,
+              redelivery: rec.redelivery,
+            },
             'line.webhook',
           );
-          return reply.code(500).send(err('WEBHOOK_PROCESSING_FAILED', 'Event processing failed'));
         }
-        if (outcome === 'duplicate') {
-          duplicates += 1;
-          deps.recorder.countDuplicate();
-          continue;
-        }
-        const rec = deps.recorder.record(event);
-        received += 1;
-        request.log.info(
-          {
-            outcome: 'event',
-            type: rec.type,
-            source: rec.sourceType,
-            ref: rec.sourceRef,
-            redelivery: rec.redelivery,
-          },
-          'line.webhook',
-        );
+        return reply.code(200).send({ ok: true, received, duplicates });
+      } catch (error) {
+        if (error !== exhausted) throw error;
+        // A started transaction may still finish. Event IDs make the next receipt safe.
+        request.log.warn({ outcome: 'response-budget-exceeded' }, 'line.webhook');
+        return reply
+          .code(503)
+          .header('retry-after', '1')
+          .send(err('WEBHOOK_RETRY', 'Event processing is still in progress'));
+      } finally {
+        clearTimeout(timer);
       }
-      return reply.code(200).send({ ok: true, received, duplicates });
     });
   });
 }

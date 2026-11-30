@@ -83,6 +83,7 @@ export const DELIVERY_REASONS = [
   'quota-unavailable',
   'quota-stale',
   'group-cost-unknown',
+  'group-not-enabled',
   // provider / transport
   'provider-rejected',
   'provider-unauthorized',
@@ -308,7 +309,14 @@ export const DELIVERY_REASON_LABEL_TH: Partial<Record<DeliveryReason, string>> =
   'quota-unavailable': 'อ่านโควตาไม่ได้',
   'quota-stale': 'ข้อมูลโควตาไม่เป็นปัจจุบัน',
   'group-cost-unknown': 'ไม่ทราบจำนวนสมาชิกกลุ่ม',
+  'group-not-enabled': 'ยังไม่ได้เปิดการส่งเข้ากลุ่ม LINE',
   'provider-rejected': 'LINE ปฏิเสธคำขอ',
   'provider-monthly-limit': 'LINE แจ้งโควตาเต็ม',
   'retry-exhausted': 'ลองส่งครบจำนวนครั้งแล้ว',
 };
+export function normalizeControlReason(value: string): string | null {
+  // eslint-disable-next-line no-control-regex -- keep the control reason on a single line
+  const reason = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  const length = [...reason].length;
+  return length >= 3 && length <= 200 ? reason : null;
+}

@@ -309,11 +309,12 @@ if (isEntrypoint) {
   };
   const server = createGateway(opts);
   server.listen(port, '127.0.0.1', () => {
-    console.log(
-      `FLOW dev gateway on http://127.0.0.1:${port} → API 127.0.0.1:${opts.apiPort}, web ${opts.webDist}`,
-    );
+    console.log(`FLOW gateway on http://127.0.0.1:${port} → API 127.0.0.1:${opts.apiPort}`);
   });
   const stop = () => server.close(() => process.exit(0));
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  process.on('message', (message) => {
+    if (message === 'shutdown') stop();
+  });
 }

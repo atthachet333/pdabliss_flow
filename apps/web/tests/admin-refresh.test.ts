@@ -58,6 +58,13 @@ const health = (db: 'ok' | 'unavailable', at: string): HealthDto => ({
     lastReconcileAt: null,
     lastProviderSuccessAt: null,
     lastErrorClass: null,
+    clock: {
+      status: 'unknown',
+      checkedAt: null,
+      offsetMs: null,
+      ageSeconds: null,
+      safeToDispatch: false,
+    },
     liveTest: null,
   },
   notificationEngine: {

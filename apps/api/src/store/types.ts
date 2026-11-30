@@ -68,6 +68,7 @@ export interface SessionRow {
   keyHash: Uint8Array;
   userId: string;
   createdAt: Date;
+  lineAuthenticatedAt?: Date | null;
   lastSeenAt: Date;
   absoluteExpiresAt: Date;
   endedAt: Date | null;
@@ -370,6 +371,10 @@ export interface DeliveryQuery {
   offset?: number;
 }
 
+export type DeliverySuppressionScope = ({ destinationId: string } | { creatorId: string }) & {
+  workspaceId?: string;
+};
+
 export interface ControlRow {
   id: string;
   state: ControlState;
@@ -408,6 +413,9 @@ export interface HeartbeatRow {
   lastProviderSuccessAt: Date | null;
   lastErrorClass: string | null;
   liveTestCap: number | null;
+  clockStatus?: string | null;
+  clockCheckedAt?: Date | null;
+  clockOffsetMs?: number | null;
   liveTestUntil: Date | null;
   liveSession: string | null;
   allowListSize: number | null;
@@ -574,8 +582,8 @@ export interface Store {
   countWorkspaces(q: { statuses?: WorkspaceStatus[]; kinds?: WorkspaceKind[] }): Promise<number>;
 
   // destinations
-  getDestination(id: string): Promise<DestinationRow | null>;
-  getDestinationByTarget(lineTargetId: string): Promise<DestinationRow | null>;
+  getDestination(id: string, lock?: boolean): Promise<DestinationRow | null>;
+  getDestinationByTarget(lineTargetId: string, lock?: boolean): Promise<DestinationRow | null>;
   getPrivateDestination(userId: string): Promise<DestinationRow | null>;
   createDestination(row: DestinationRow): Promise<void>;
   updateDestination(
@@ -676,6 +684,7 @@ export interface Store {
   insertDeliveries(rows: DeliveryRow[]): Promise<number>;
   getDelivery(id: string): Promise<DeliveryRow | null>;
   listDeliveries(q: DeliveryQuery): Promise<DeliveryRow[]>;
+  suppressDeliveries(scope: DeliverySuppressionScope, reason: string, now: Date): Promise<number>;
   countDeliveries(
     q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
   ): Promise<Partial<Record<DeliveryStatus, number>>>;
@@ -702,10 +711,11 @@ export interface Store {
   sumDeliveryCost(q: {
     statuses: DeliveryStatus[];
     since: Date;
+    includeAmbiguousRetries?: boolean;
   }): Promise<{ jobs: number; cost: number }>;
   lastAcceptedAt(): Promise<Date | null>;
 
-  getControl(): Promise<ControlRow | null>;
+  getControl(lock?: boolean): Promise<ControlRow | null>;
   /** Creates the control row when missing (idempotent); returns the current row. */
   ensureControl(row: ControlRow): Promise<ControlRow>;
   /** Optimistic on version; increments it. */
@@ -722,8 +732,14 @@ export interface Store {
   upsertHeartbeat(row: HeartbeatRow): Promise<void>;
   listHeartbeats(q: { since: Date; limit: number }): Promise<HeartbeatRow[]>;
 
-  getLineFriend(lineUserId: string): Promise<LineFriendRow | null>;
+  getLineFriend(lineUserId: string, lock?: boolean): Promise<LineFriendRow | null>;
   upsertLineFriend(row: LineFriendRow): Promise<void>;
+  updateLineFriendProfile(
+    lineUserId: string,
+    eventAt: Date,
+    name: string,
+    observedAt: Date,
+  ): Promise<void>;
   listLineFriends(q: {
     lineUserIds?: string[];
     statuses?: FriendshipStatus[];
@@ -748,6 +764,7 @@ export interface Store {
   listAudit(q: {
     workspaceId?: string;
     resourceTypes?: string[];
+    excludeResourceTypes?: string[];
     limit: number;
     offset?: number;
   }): Promise<AuditRow[]>;

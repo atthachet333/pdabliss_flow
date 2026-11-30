@@ -130,6 +130,20 @@ describe('API application', () => {
 });
 
 describe('log redaction', () => {
+  it('keeps route and request correlation while omitting request values from logs', async () => {
+    const lines: string[] = [];
+    const app = buildApp({
+      env: { ...env, logLevel: 'info' },
+      logStream: { write: (m) => void lines.push(m) },
+    });
+    const res = await app.inject('/health?search=synthetic-private-query');
+    await app.close();
+    assert.equal(res.statusCode, 200);
+    const log = lines.map((line) => JSON.parse(line)).find((line) => line.msg === 'HTTP response');
+    assert.equal(log?.route, '/health');
+    assert.equal(log?.reqId, res.headers['x-request-id']);
+    assert.doesNotMatch(lines.join(''), /synthetic-private-query/);
+  });
   it('censors secrets and appointment descriptions in structured logs', async () => {
     const lines: string[] = [];
     const app = buildApp({

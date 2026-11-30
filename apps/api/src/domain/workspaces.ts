@@ -199,6 +199,7 @@ export class WorkspaceService {
       if (!current || current.status !== 'ACTIVE') throw notFound();
       if (current.role === 'ADMIN') await this.assertAdminRemains(tx, workspaceId, userId);
       await tx.updateMember(workspaceId, userId, { status: self ? 'LEFT' : 'REMOVED' }, now);
+      await removeWorkspaceDeliveryAccess(tx, workspaceId, userId, now);
       await tx.updateUser(userId, {}, { now, bumpAuthz: true });
       await audit(tx, {
         actorUserId: actor.user.id,
@@ -230,3 +231,4 @@ export class WorkspaceService {
     if (!updated || updated.status !== 'ACTIVE') throw notFound();
   }
 }
+import { removeWorkspaceDeliveryAccess } from '../notifications/reconcile.js';

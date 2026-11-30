@@ -61,6 +61,7 @@
   top: 0;
   z-index: 5;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
   padding: calc(var(--sp-3) + env(safe-area-inset-top)) var(--sp-4) var(--sp-3);
@@ -466,7 +467,7 @@
   padding: var(--sp-2);
 }
 .month__head,
-.month__body {
+.month__week {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
 }
@@ -492,7 +493,6 @@
 }
 .day--out {
   color: var(--ink-muted);
-  opacity: 0.55;
 }
 .day--today .day__n {
   background: var(--flow-forest);
@@ -511,8 +511,18 @@
 }
 .day__dots {
   display: flex;
+  align-items: center;
   gap: 3px;
   min-height: 6px;
+}
+.day__dots svg {
+  width: 11px;
+  height: 11px;
+}
+.day__count {
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--ink-muted);
 }
 .dotc {
   width: 6px;
@@ -1100,21 +1110,14 @@ html:has(.form) {
   flex-wrap: wrap;
   gap: var(--sp-2);
 }
-/*
- * RD05 — toasts sit under the app bar (top), away from the bottom action rows (Edit,
- * Duplicate, Cancel, Save). They never take pointer events or focus; the live region still
- * announces them to screen readers.
- */
 .toasts {
-  position: fixed;
-  left: 50%;
-  top: calc(64px + env(safe-area-inset-top));
-  transform: translateX(-50%);
-  z-index: 20;
   display: grid;
   gap: var(--sp-2);
-  width: min(420px, calc(100vw - 32px));
+  flex-basis: 100%;
   pointer-events: none;
+}
+.toasts:empty {
+  position: absolute;
 }
 .toast {
   padding: var(--sp-3) var(--sp-4);
@@ -1162,6 +1165,29 @@ html:has(.form) {
   .kv > div {
     grid-template-columns: 1fr;
     gap: 0;
+  }
+}
+
+@media (max-width: 430px) {
+  .app-bar {
+    padding-block: calc(var(--sp-1) + env(safe-area-inset-top)) var(--sp-1);
+  }
+  .app-main {
+    padding-top: var(--sp-3);
+  }
+  .page {
+    gap: var(--sp-3);
+  }
+  .hero,
+  .stat {
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+  }
+  .hero__greet {
+    font-size: var(--fs-lg);
+  }
+  .stat__n {
+    line-height: 1.3;
   }
 }
 

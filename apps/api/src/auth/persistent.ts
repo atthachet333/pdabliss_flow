@@ -55,7 +55,11 @@ export class PersistentSessions {
     );
   }
 
-  async create(userId: string): Promise<{ sessionId: string; session: SessionRow }> {
+  async create(
+    userId: string,
+    tokenIssuedAt: Date,
+    replacing: string | null,
+  ): Promise<{ sessionId: string; session: SessionRow }> {
     const sessionId = randomBytes(32).toString('base64url');
     const now = this.clock();
     const session: SessionRow = {
@@ -63,12 +67,19 @@ export class PersistentSessions {
       keyHash: this.keyFor(sessionId),
       userId,
       createdAt: now,
+      lineAuthenticatedAt: tokenIssuedAt <= now ? tokenIssuedAt : now,
       lastSeenAt: now,
       absoluteExpiresAt: new Date(now.getTime() + this.policy.absoluteMs),
       endedAt: null,
       endReason: null,
     };
-    await this.store.createSession(session);
+    await this.store.transaction(async (tx) => {
+      await tx.createSession(session);
+      if (replacing && replacing.length <= 128) {
+        const previous = await tx.getSessionByKeyHash(this.keyFor(replacing));
+        if (previous && !previous.endedAt) await tx.endSession(previous.id, 'REPLACED', now);
+      }
+    });
     return { sessionId, session };
   }
 

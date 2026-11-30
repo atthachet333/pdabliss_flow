@@ -99,7 +99,7 @@ export class DestinationService {
     if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
     const now = this.clock();
     return this.store.transaction(async (tx) => {
-      const d = await tx.getDestination(id);
+      const d = await tx.getDestination(id, true);
       if (!d || d.kind !== 'GROUP') throw notFound();
       if (d.status === 'REMOVED' && patch.status === 'ACTIVE')
         throw badRequest('DESTINATION_REMOVED');
@@ -125,6 +125,9 @@ export class DestinationService {
         now,
       );
       if (!updated) throw notFound();
+      if (updated.workspaceId !== d.workspaceId)
+        for (const grant of await tx.listDestinationGrants({ destinationId: id }))
+          await tx.deleteDestinationGrant(id, grant.userId);
       if (updated.status !== 'ACTIVE' || updated.workspaceId !== d.workspaceId)
         await suppressQueuedForDestination(tx, id, 'destination-inactive', now);
       await audit(tx, {
@@ -149,7 +152,7 @@ export class DestinationService {
     if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
     const now = this.clock();
     await this.store.transaction(async (tx) => {
-      const d = await tx.getDestination(destinationId);
+      const d = await tx.getDestination(destinationId, true);
       const u = await tx.getUser(userId);
       if (!d || d.kind !== 'GROUP' || !u) throw notFound();
       if (granted) {
@@ -181,11 +184,24 @@ export class DestinationService {
   }
 
   /** Webhook group lifecycle. Idempotent; redeliveries never duplicate registrations. */
-  async onGroupEvent(kind: 'join' | 'leave', groupId: string, within?: Store): Promise<void> {
+  async onGroupEvent(
+    kind: 'join' | 'leave',
+    groupId: string,
+    eventAt: Date,
+    within: Store,
+  ): Promise<void> {
     if (!/^C[0-9a-f]{32}$/.test(groupId)) return;
     const now = this.clock();
-    await (within ?? this.store).transaction(async (tx) => {
-      const d = await tx.getDestinationByTarget(groupId);
+    await within.transaction(async (tx) => {
+      const d = await tx.getDestinationByTarget(groupId, true);
+      if (
+        d?.lastEventAt &&
+        (d.lastEventAt > eventAt ||
+          (d.lastEventAt.getTime() === eventAt.getTime() &&
+            d.status === 'REMOVED' &&
+            kind === 'join'))
+      )
+        return;
       if (kind === 'join') {
         if (!d) {
           await tx.createDestination({
@@ -199,7 +215,7 @@ export class DestinationService {
             audienceSize: null,
             createdAt: now,
             updatedAt: now,
-            lastEventAt: now,
+            lastEventAt: eventAt,
           });
           await audit(tx, {
             actorUserId: null,
@@ -210,7 +226,13 @@ export class DestinationService {
         } else if (d.status === 'REMOVED') {
           // (queued deliveries were already suppressed when the bot left)
           // Rejoined: requires a fresh owner registration.
-          await tx.updateDestination(d.id, { status: 'PENDING', lastEventAt: now }, now);
+          await tx.updateDestination(
+            d.id,
+            { status: 'PENDING', workspaceId: null, audienceSize: null, lastEventAt: eventAt },
+            now,
+          );
+          for (const grant of await tx.listDestinationGrants({ destinationId: d.id }))
+            await tx.deleteDestinationGrant(d.id, grant.userId);
           await audit(tx, {
             actorUserId: null,
             action: 'group.rejoined',
@@ -219,10 +241,31 @@ export class DestinationService {
             at: now,
           });
         } else {
-          await tx.updateDestination(d.id, { lastEventAt: now }, now);
+          await tx.updateDestination(d.id, { lastEventAt: eventAt }, now);
         }
-      } else if (d && d.status !== 'REMOVED') {
-        await tx.updateDestination(d.id, { status: 'REMOVED', lastEventAt: now }, now);
+      } else if (!d) {
+        // Preserve the departure timestamp even when the join has not reached FLOW yet.
+        await tx.createDestination({
+          id: newId(),
+          kind: 'GROUP',
+          lineTargetId: groupId,
+          label: 'กลุ่ม LINE ที่ออกแล้ว',
+          status: 'REMOVED',
+          workspaceId: null,
+          userId: null,
+          audienceSize: null,
+          createdAt: now,
+          updatedAt: now,
+          lastEventAt: eventAt,
+        });
+      } else if (d.status !== 'REMOVED') {
+        await tx.updateDestination(
+          d.id,
+          { status: 'REMOVED', workspaceId: null, audienceSize: null, lastEventAt: eventAt },
+          now,
+        );
+        for (const grant of await tx.listDestinationGrants({ destinationId: d.id }))
+          await tx.deleteDestinationGrant(d.id, grant.userId);
         await suppressQueuedForDestination(tx, d.id, 'destination-inactive', now);
         await audit(tx, {
           actorUserId: null,
@@ -231,19 +274,8 @@ export class DestinationService {
           resourceId: d.id,
           at: now,
         });
-      }
+      } else await tx.updateDestination(d.id, { lastEventAt: eventAt }, now);
     });
-  }
-
-  /** memberJoined / memberLeft: records activity only (membership in LINE ≠ FLOW access). */
-  async onGroupMembers(groupId: string, within?: Store): Promise<string | null> {
-    if (!/^C[0-9a-f]{32}$/.test(groupId)) return null;
-    const now = this.clock();
-    const store = within ?? this.store;
-    const d = await store.getDestinationByTarget(groupId);
-    if (!d || d.kind !== 'GROUP') return null;
-    await store.updateDestination(d.id, { lastEventAt: now }, now);
-    return d.id;
   }
 
   /** Owner: reject a pending group (never linked, never a destination). */
@@ -251,7 +283,7 @@ export class DestinationService {
     if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
     const now = this.clock();
     return this.store.transaction(async (tx) => {
-      const d = await tx.getDestination(id);
+      const d = await tx.getDestination(id, true);
       if (!d || d.kind !== 'GROUP') throw notFound();
       if (d.status === 'ACTIVE') throw badRequest('UNLINK_FIRST');
       const updated = await tx.updateDestination(
@@ -278,7 +310,7 @@ export class DestinationService {
     if (!canGlobal(actor, 'destinations.manage')) throw forbidden();
     const now = this.clock();
     return this.store.transaction(async (tx) => {
-      const d = await tx.getDestination(id);
+      const d = await tx.getDestination(id, true);
       if (!d || d.kind !== 'GROUP') throw notFound();
       const updated = await tx.updateDestination(
         id,

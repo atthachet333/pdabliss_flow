@@ -442,11 +442,17 @@ export function defineConsolidated(label: string, makeStore: StoreFactory): void
       );
       const history = (await relog.get(`/api/v1/appointments/${bill.id}/history`)).json().items;
       assert.equal(history.filter((e: { type: string }) => e.type === 'PAYMENT_CHANGED').length, 2);
-      // Audit keeps actions, never the amount.
+      // Preserve the internal evidence, without exposing private payment activity in security audit UI.
       const owner = await w.as(w.owner);
       const audit = JSON.stringify((await owner.get('/api/v1/admin/audit?limit=100')).json());
-      assert.ok(audit.includes('bill.marked_paid') && audit.includes('bill.marked_unpaid'));
+      assert.doesNotMatch(audit, /bill\.marked_|appointment_series|พนักงาน/);
       assert.ok(!audit.includes('1250') && !audit.includes('ค่าไฟฟ้า'));
+      const stored = (
+        await w.h.store.listAudit({ resourceTypes: ['appointment'], limit: 100 })
+      ).filter((row) => row.resourceId === bill.id);
+      assert.ok(stored.some((row) => row.action === 'bill.marked_paid'));
+      assert.ok(stored.some((row) => row.action === 'bill.marked_unpaid'));
+      assert.doesNotMatch(JSON.stringify(stored), /1250\.50|ค่าไฟฟ้า/);
       await w.h.close();
     });
 
@@ -540,16 +546,11 @@ export function defineConsolidated(label: string, makeStore: StoreFactory): void
       assert.equal(r.statusCode, 200);
       const body = r.json();
       const raw = r.body;
-      for (const secret of [
-        'นัดหมอส่วนตัวลับ',
-        'คลินิกลับ',
-        '777',
-        'พนักงาน',
-        w.staff.id,
-        w.staff.line,
-        'health',
-      ])
+      for (const secret of ['นัดหมอส่วนตัวลับ', 'คลินิกลับ', 'พนักงาน', w.staff.id, w.staff.line, 'health'])
         assert.ok(!raw.includes(secret), `leaked ${secret}`);
+      // Test the amount as a value. UUIDs and request IDs can contain the same digits.
+      assert.doesNotMatch(raw, /"(?:amount|billAmount)"\s*:/i);
+      assert.doesNotMatch(raw, /:\s*(?:"777(?:\.0+)?"|777(?:\.0+)?(?=\s*[,}\]]))/);
       const redacted = body.items.filter((i: { redacted: boolean }) => i.redacted);
       assert.ok(redacted.length >= 2);
       for (const i of redacted) {

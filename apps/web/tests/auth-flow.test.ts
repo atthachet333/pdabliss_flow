@@ -90,6 +90,7 @@ function fakeLiff(
     logout: () => void calls.push('logout'),
     getIDToken: () => (o.token === undefined ? TOKEN : o.token),
     getIdTokenExp: () => (o.exp === undefined ? Math.floor(NOW / 1000) + 600 : o.exp),
+    getIdTokenIssuedAt: () => Math.floor(NOW / 1000),
   };
   return { liff, calls };
 }

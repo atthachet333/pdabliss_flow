@@ -1,5 +1,6 @@
 /** Per-request identity resolution for /api/v1 (EP02). Sessions carry no privileges. */
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { RECENT_LINE_LOGIN_MS } from '@flow/shared';
 import { ApiError } from '../core/context.js';
 import type { PersistentSessions } from '../auth/persistent.js';
 import type { Actor } from '../domain/policy.js';
@@ -11,8 +12,8 @@ export interface RequestAuth {
   sessionId: string;
   csrfToken: string;
   expiresAt: Date;
-  /** When this session was created by a server-verified LINE login (login rotates it). */
-  authenticatedAt: Date;
+  /** Issuance time of the server-verified LINE token. A session rotation cannot extend it. */
+  authenticatedAt: Date | null;
 }
 
 /**
@@ -20,10 +21,11 @@ export interface RequestAuth {
  * LINE login within this window. Older sessions get 403 REAUTH_REQUIRED and the client
  * re-verifies with LINE (a new session), then retries. No second password system exists.
  */
-export const RECENT_AUTH_MS = 15 * 60_000;
+export const RECENT_AUTH_MS = RECENT_LINE_LOGIN_MS;
 
 export function requireRecentAuth(auth: RequestAuth, now: Date): void {
-  if (now.getTime() - auth.authenticatedAt.getTime() > RECENT_AUTH_MS)
+  const age = now.getTime() - (auth.authenticatedAt?.getTime() ?? -Infinity);
+  if (age < 0 || age >= RECENT_AUTH_MS)
     throw new ApiError(403, 'REAUTH_REQUIRED', 'Please confirm your identity with LINE again');
 }
 
@@ -75,7 +77,7 @@ export async function authenticate(
     sessionId: resolved.sessionId,
     csrfToken: deps.sessions.csrfFor(resolved.sessionId),
     expiresAt: deps.sessions.expiresAt(resolved.session),
-    authenticatedAt: resolved.session.createdAt,
+    authenticatedAt: resolved.session.lineAuthenticatedAt ?? null,
   };
 }
 

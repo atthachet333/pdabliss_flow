@@ -193,7 +193,7 @@ export function AdminPage({
 export function NotEnabled({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="adm-ne" role="note">
-      <span className="adm-ne__badge">ยังไม่เปิดใช้งาน · EP03</span>
+      <span className="adm-ne__badge">ยังไม่เปิดใช้งาน</span>
       <h2 className="adm-ne__title">{title}</h2>
       <div className="adm-ne__body">{children}</div>
     </div>
@@ -220,7 +220,7 @@ function NotFoundAdmin() {
   );
 }
 
-export default function AdminCenter() {
+export default function AdminCenter({ feedback }: { feedback: ReactNode }) {
   const { me, logout } = useApp();
   const location = useLocation();
   const owner = me.permissions.platformOperations;
@@ -298,6 +298,7 @@ export default function AdminCenter() {
           </p>
         </header>
         <main className="adm-main" id="adm-main" ref={mainRef} tabIndex={-1}>
+          {feedback}
           <Routes>
             <Route path="/admin">
               <Route index element={<DashboardPage />} />

@@ -14,5 +14,6 @@ export async function loadRealLiff(): Promise<LiffPort> {
     logout: () => liff.logout(),
     getIDToken: () => liff.getIDToken(),
     getIdTokenExp: () => liff.getDecodedIDToken()?.exp ?? null,
+    getIdTokenIssuedAt: () => liff.getDecodedIDToken()?.iat ?? null,
   };
 }

@@ -6,7 +6,10 @@
  * no CLI for ordinary users. Status changes bump `authzVersion` and end sessions where the
  * user must lose access immediately (suspend, revoke).
  */
-import { suppressQueuedForDestination } from '../notifications/reconcile.js';
+import {
+  removeWorkspaceDeliveryAccess,
+  suppressQueuedForDestination,
+} from '../notifications/reconcile.js';
 import {
   type Clock,
   ApiError,
@@ -387,6 +390,8 @@ export class IdentityService {
       // after reinstatement or reactivation — the 10-minute stale rule also applies).
       if (to !== 'ACTIVE' && privateChat)
         await suppressQueuedForDestination(tx, privateChat.id, 'recipient-inactive', now);
+      if (to !== 'ACTIVE')
+        await tx.suppressDeliveries({ creatorId: target.id }, 'creator-inactive', now);
       if (action === 'revoke') {
         let removed = 0;
         for (const m of await tx.listMembershipsForUser(target.id, ['ACTIVE'])) {
@@ -411,6 +416,7 @@ export class IdentityService {
         const open = await tx.getOpenAccessRequest(target.id);
         if (open) await tx.decideAccessRequest(open.id, 'REJECTED', admin.user.id, now);
       }
+      await tx.endUserSessions(target.id, 'REVOKED', now);
       await audit(tx, {
         actorUserId: admin.user.id,
         action: `user.${action}`,
@@ -421,8 +427,6 @@ export class IdentityService {
       });
       return updated;
     });
-    if (result.status === 'SUSPENDED' || result.status === 'REVOKED')
-      await this.sessions?.revokeUser(result.id);
     return result;
   }
 
@@ -490,6 +494,7 @@ export class IdentityService {
       if (role === null) {
         if (!current || current.status !== 'ACTIVE') return;
         await tx.updateMember(workspaceId, userId, { status: 'REMOVED' }, now);
+        await removeWorkspaceDeliveryAccess(tx, workspaceId, userId, now);
       } else {
         await ensureMember(tx, workspaceId, userId, role, admin.user.id, now);
       }

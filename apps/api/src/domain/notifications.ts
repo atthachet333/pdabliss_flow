@@ -15,8 +15,10 @@ import type {
   NotificationPlanDto,
   WorkerStateDto,
 } from '@flow/shared';
+import { normalizeControlReason } from '@flow/shared';
 import { type Clock, ApiError, badRequest, conflictError } from '../core/context.js';
 import { CONTROL_ID, NotificationEngine, readControl } from '../notifications/engine.js';
+import { CLOCK_REFERENCE_MAX_AGE_MS } from '../notifications/clock-health.js';
 import type { DeliveryRow, HeartbeatRow, Store, WorkspaceRow } from '../store/types.js';
 import { audit } from './audit.js';
 import { type Actor, canViewAppointment, isOwner } from './policy.js';
@@ -40,9 +42,32 @@ export function safeTemplate<T extends string>(template: T | null, content: bool
 const RUNNING_WINDOW_MS = 90_000;
 const STALE_WINDOW_MS = 15 * 60_000;
 
+function clockState(h: HeartbeatRow | null, now: Date, fresh: boolean): WorkerStateDto['clock'] {
+  const measured = h?.clockCheckedAt ?? null;
+  const age = measured ? now.getTime() - measured.getTime() : null;
+  const reported = h?.clockStatus;
+  let status: WorkerStateDto['clock']['status'] = 'unknown';
+  if (h && !fresh) status = 'stale';
+  else if (h && h.mode !== 'LIVE_TEST') status = 'not-configured';
+  else if (reported === 'healthy')
+    status = age === null || age < 0 || age >= CLOCK_REFERENCE_MAX_AGE_MS ? 'stale' : 'healthy';
+  else if (reported === 'stale' || reported === 'degraded' || reported === 'unavailable')
+    status = reported;
+  return {
+    status,
+    checkedAt: measured?.toISOString() ?? null,
+    offsetMs: h?.clockOffsetMs ?? null,
+    ageSeconds: age !== null && age >= 0 ? Math.floor(age / 1000) : null,
+    safeToDispatch: status === 'healthy',
+  };
+}
+
 export function workerState(rows: HeartbeatRow[], now: Date): WorkerStateDto {
   const live = rows.filter((h) => !h.stoppedAt);
-  const fresh = live.filter((h) => now.getTime() - h.lastBeatAt.getTime() <= RUNNING_WINDOW_MS);
+  const fresh = live.filter((h) => {
+    const age = now.getTime() - h.lastBeatAt.getTime();
+    return age >= 0 && age <= RUNNING_WINDOW_MS;
+  });
   const h = fresh[0] ?? live[0] ?? null;
   const status: WorkerStateDto['status'] = fresh.length
     ? 'running'
@@ -63,6 +88,7 @@ export function workerState(rows: HeartbeatRow[], now: Date): WorkerStateDto {
       lastReconcileAt: null,
       lastProviderSuccessAt: rows[0]?.lastProviderSuccessAt?.toISOString() ?? null,
       lastErrorClass: null,
+      clock: clockState(null, now, false),
       liveTest: null,
     };
   return {
@@ -78,6 +104,7 @@ export function workerState(rows: HeartbeatRow[], now: Date): WorkerStateDto {
     lastReconcileAt: h.lastReconcileAt?.toISOString() ?? null,
     lastProviderSuccessAt: h.lastProviderSuccessAt?.toISOString() ?? null,
     lastErrorClass: h.lastErrorClass,
+    clock: clockState(h, now, status === 'running'),
     liveTest:
       h.mode === 'LIVE_TEST' && h.liveTestCap !== null
         ? {
@@ -137,9 +164,8 @@ export class NotificationAdminService {
     input: { reason: string; reviewed?: boolean; expectedVersion?: number },
   ): Promise<NotificationControlDto> {
     if (!isOwner(actor)) throw new ApiError(404, 'NOT_FOUND', 'Resource not found');
-    // eslint-disable-next-line no-control-regex -- strip C0/DEL from a single-line reason
-    const reason = input.reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
-    if ([...reason].length < 3 || [...reason].length > 200) throw badRequest('REASON_REQUIRED');
+    const reason = normalizeControlReason(input.reason);
+    if (reason === null) throw badRequest('REASON_REQUIRED');
     const now = this.clock();
     await this.store.transaction(async (tx) => {
       const c = await readControl(tx, now);

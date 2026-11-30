@@ -101,6 +101,7 @@ model Session {
   keyHash           Bytes             @unique @db.Binary(32)
   userId            String            @db.Char(36)
   createdAt         DateTime          @db.DateTime(3)
+  lineAuthenticatedAt DateTime?       @db.DateTime(3)
   lastSeenAt        DateTime          @db.DateTime(3)
   absoluteExpiresAt DateTime          @db.DateTime(3)
   endedAt           DateTime?         @db.DateTime(3)
@@ -734,6 +735,9 @@ model WorkerHeartbeat {
   liveTestUntil         DateTime? @db.DateTime(3)
   liveSession           String?   @db.VarChar(40)
   allowListSize         Int?
+  clockStatus           String?   @db.VarChar(16)
+  clockCheckedAt        DateTime? @db.DateTime(3)
+  clockOffsetMs         Int?
 
   @@index([lastBeatAt])
   @@map("worker_heartbeats")

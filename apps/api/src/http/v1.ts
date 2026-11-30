@@ -1222,21 +1222,24 @@ export function registerV1Routes(app: FastifyInstance, deps: V1Deps): void {
         const { actor } = await admin(request);
         if (!canGlobal(actor, 'audit.view')) throw notFound();
         const q = parse(pageQuery, request.query);
-        const rows = await store.listAudit({ limit: q.limit + 1, offset: q.offset });
+        const rows = await store.listAudit({
+          excludeResourceTypes: ['appointment', 'appointment_series'],
+          limit: q.limit + 1,
+          offset: q.offset,
+        });
         const actors = new Map(
           (
             await store.getUsers(rows.map((r) => r.actorUserId).filter((x): x is string => !!x))
           ).map((u) => [u.id, u.displayName]),
         );
-        // Appointment audit entries expose only the action and time — never titles or details.
+        // Item-level activity belongs to the authorized appointment history and Activity Center.
         return ok(reply, {
           items: rows.slice(0, q.limit).map((r) => ({
             action: r.action,
             resourceType: r.resourceType,
             actor: r.actorUserId ? (actors.get(r.actorUserId) ?? '') : 'ระบบ',
             at: r.createdAt.toISOString(),
-            // Appointment, series and bill entries expose only the action and time.
-            meta: r.resourceType.startsWith('appointment') ? null : r.metadata,
+            meta: r.metadata,
           })),
           limit: q.limit,
           offset: q.offset,

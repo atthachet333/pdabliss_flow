@@ -37,8 +37,8 @@ const claimsSchema = z.object({
   iss: z.string(),
   sub: z.string(),
   aud: z.string(),
-  exp: z.number(),
-  iat: z.number(),
+  exp: z.number().int().positive(),
+  iat: z.number().int().nonnegative(),
   name: z.string().optional(),
   amr: z.array(z.string()).optional(),
 });
@@ -68,6 +68,7 @@ export function createLineIdTokenVerifier(opts: {
       try {
         res = await fetchImpl(VERIFY_URL, {
           method: 'POST',
+          redirect: 'error',
           headers: { 'content-type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ id_token: idToken, client_id: opts.channelId }).toString(),
           signal: AbortSignal.timeout(timeoutMs),
@@ -102,7 +103,7 @@ export function createLineIdTokenVerifier(opts: {
       if (c.iss !== LINE_ISSUER) return { ok: false, reason: 'wrong-issuer' };
       if (c.aud !== opts.channelId) return { ok: false, reason: 'wrong-audience' };
       if (c.exp <= nowS) return { ok: false, reason: 'expired' };
-      if (c.iat > nowS + CLOCK_SKEW_S) return { ok: false, reason: 'invalid' };
+      if (c.iat > nowS + CLOCK_SKEW_S || c.iat >= c.exp) return { ok: false, reason: 'invalid' };
       if (!LINE_USER_ID.test(c.sub)) return { ok: false, reason: 'invalid' };
       return {
         ok: true,

@@ -587,6 +587,14 @@ export function HealthPage() {
   const { api } = useApp();
   const r = useRefresh(() => api.health(), HEALTH_REFRESH);
   const h = r.data;
+  const clockLabels = {
+    healthy: 'เวลาผ่านการตรวจสอบ',
+    degraded: 'เวลาเครื่องคลาดเคลื่อน โปรดตรวจการซิงก์เวลา',
+    unavailable: 'ตรวจสอบเวลาไม่ได้ โปรดตรวจการเชื่อมต่อ LINE',
+    stale: 'ผลตรวจหมดอายุ โปรดตรวจสถานะ worker',
+    'not-configured': 'โหมดปัจจุบันไม่ส่งข้อความจริง',
+    unknown: 'ยังไม่มีผลตรวจจาก worker',
+  };
   const row = (label: string, ok: boolean | null, text: string) => (
     <tr>
       <th scope="row">{label}</th>
@@ -672,19 +680,36 @@ export function HealthPage() {
                 h.line.outbound === 'unknown' ? 'ไม่ทราบ (ไม่มี worker ทำงาน)' : h.line.outbound,
               )}
               {row(
+                'เวลาของระบบส่ง',
+                r.stale ||
+                  h.worker.clock.status === 'unknown' ||
+                  h.worker.clock.status === 'not-configured'
+                  ? null
+                  : h.worker.clock.safeToDispatch,
+                `${clockLabels[h.worker.clock.status]}${h.worker.clock.offsetMs === null ? '' : ` · ส่วนต่างจากเวลาเครื่อง ${h.worker.clock.offsetMs} ms`}${h.worker.clock.checkedAt ? ` · ตรวจล่าสุด ${preciseText(h.worker.clock.checkedAt)}` : ''}${h.worker.clock.ageSeconds === null ? '' : ` (${h.worker.clock.ageSeconds} วินาทีที่แล้ว)`}`,
+              )}
+              {row(
                 'การควบคุมการส่ง',
-                h.notificationEngine.control === 'RUNNING' ? true : false,
+                h.notificationEngine.control === 'unknown'
+                  ? null
+                  : h.notificationEngine.control === 'RUNNING',
                 h.notificationEngine.control === 'RUNNING'
-                  ? 'ส่งได้'
+                  ? 'อนุญาตให้ worker ตรวจเงื่อนไขการส่ง'
                   : h.notificationEngine.control === 'PAUSED'
                     ? 'หยุดชั่วคราว'
-                    : 'หยุดฉุกเฉิน',
+                    : h.notificationEngine.control === 'EMERGENCY_STOP'
+                      ? 'หยุดฉุกเฉิน'
+                      : 'อ่านสถานะไม่ได้',
               )}
               {row(
                 'คิวการส่ง',
-                h.notificationEngine.oldestDueAgeSeconds === null ||
-                  h.notificationEngine.oldestDueAgeSeconds < 120,
-                `ในคิว ${h.notificationEngine.queueDepth} · ถึงเวลาแล้ว ${h.notificationEngine.dueNow} · รอส่งซ้ำ ${h.notificationEngine.retryPending}${h.notificationEngine.oldestDueAgeSeconds !== null ? ` · ค้างนานสุด ${h.notificationEngine.oldestDueAgeSeconds} วินาที` : ''}`,
+                h.notificationEngine.queueDepth === null
+                  ? null
+                  : h.notificationEngine.oldestDueAgeSeconds === null ||
+                      h.notificationEngine.oldestDueAgeSeconds < 120,
+                h.notificationEngine.queueDepth === null
+                  ? 'อ่านคิวไม่ได้'
+                  : `ในคิว ${h.notificationEngine.queueDepth} · ถึงเวลาแล้ว ${h.notificationEngine.dueNow ?? '—'} · รอส่งซ้ำ ${h.notificationEngine.retryPending}${h.notificationEngine.oldestDueAgeSeconds !== null ? ` · ค้างนานสุด ${h.notificationEngine.oldestDueAgeSeconds} วินาที` : ''}`,
               )}
               {row(
                 'LINE รับข้อความล่าสุด',
@@ -751,13 +776,13 @@ export function SettingsPage() {
               <th scope="row">การส่งข้อความ LINE</th>
               <td>
                 ตั้งที่ worker (FLOW_OUTBOUND_MODE): DISABLED เป็นค่าเริ่มต้น · DRY_RUN ไม่ส่งจริง · LIVE_TEST
-                ส่งได้เฉพาะปลายทางที่อนุมัติ ภายในเวลาและเพดานที่กำหนด · PRODUCTION ยังไม่เปิดใน EP03 ·
+                ส่งได้เฉพาะปลายทางที่อนุมัติ ภายในเวลาและเพดานที่กำหนด · โหมดใช้งานจริงรออนุมัติ ·
                 หยุดชั่วคราว/หยุดฉุกเฉินที่หน้า “การแจ้งเตือน”
               </td>
             </tr>
             <tr>
               <th scope="row">แจ้งเตือนที่เลยเวลา</th>
-              <td>ไม่ส่งย้อนหลังเมื่อช้ากว่า 10 นาที (ปิดเป็น “หมดเวลา”) · ไม่ส่งข้อมูลทดสอบ EP02</td>
+              <td>ปิดเป็น “หมดเวลา” เมื่อช้ากว่า 10 นาที · ข้อมูลทดสอบที่กักไว้จะไม่ถูกส่ง</td>
             </tr>
           </tbody>
         </table>

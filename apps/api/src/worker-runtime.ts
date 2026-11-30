@@ -13,6 +13,7 @@ import { DB_NAMES } from './db/guard.js';
 import { loadActor } from './http/context.js';
 import { createLineMessagingReader } from './line/messaging.js';
 import { createLinePushClient } from './line/outbound.js';
+import { DispatchClock } from './notifications/clock-health.js';
 import { AppointmentService } from './domain/appointments.js';
 import { SeriesService } from './domain/series.js';
 import {
@@ -25,7 +26,7 @@ import {
 import { createPrismaClient, PrismaStore } from './store/prisma.js';
 import type { HeartbeatRow, Store } from './store/types.js';
 
-export const WORKER_VERSION = '0.3.0-ep03';
+export const WORKER_VERSION = '0.4.0';
 const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 
 export interface WorkerSettings {
@@ -59,6 +60,11 @@ export async function createWorkerRuntime(
   log: EngineLog,
 ): Promise<WorkerRuntime> {
   if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not configured');
+  if (settings.mode === 'LIVE_TEST' && (env.NODE_ENV === 'test' || env.FLOW_DB_PURPOSE === 'test'))
+    throw new Error('LIVE_TEST transport is disabled for test database environments');
+  const token = env.LINE_CHANNEL_ACCESS_TOKEN ?? null;
+  if (settings.mode === 'LIVE_TEST' && (!token || !settings.liveTest))
+    throw new Error('LIVE_TEST requires a LINE channel token and approved settings');
   const purpose =
     env.NODE_ENV === 'test' && env.FLOW_DB_PURPOSE === 'test' ? 'test' : 'dev-runtime';
   const store = new PrismaStore(createPrismaClient(env.DATABASE_URL, purpose));
@@ -70,17 +76,42 @@ export async function createWorkerRuntime(
       `database check failed (${e instanceof Error && e.message.startsWith('Connected') ? e.message : 'connection refused or not ready'})`,
     );
   }
-  const token = env.LINE_CHANNEL_ACCESS_TOKEN ?? null;
-  const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
-  if (settings.mode === 'LIVE_TEST' && !token)
-    throw new Error('LIVE_TEST requires LINE_CHANNEL_ACCESS_TOKEN');
+  const dispatchClock = new DispatchClock();
+  const reader =
+    settings.mode === 'LIVE_TEST' && token
+      ? createLineMessagingReader({
+          accessToken: token,
+          async quotaFetch(input, init) {
+            const start = dispatchClock.capture();
+            const response = await fetch(input, init);
+            const end = dispatchClock.capture();
+            if (response.ok)
+              dispatchClock.observe(
+                input,
+                response.headers.get('date'),
+                response.headers.get('age'),
+                start,
+                end,
+              );
+            return response;
+          },
+        })
+      : null;
   const pusher =
     settings.mode === 'LIVE_TEST' && token ? createLinePushClient({ accessToken: token }) : null;
   const workerId = `${hostname().slice(0, 24)}-${process.pid}-${randomUUID().slice(0, 8)}`;
   const clock = () => new Date();
   const publicBase = env.PUBLIC_BASE_URL?.startsWith('https://') ? env.PUBLIC_BASE_URL : null;
   const engine = new NotificationEngine(
-    { store, clock, pusher, reader, log },
+    {
+      store,
+      clock,
+      dispatchClock: () => dispatchClock.health().bounds,
+      allowGroupPush: false,
+      pusher,
+      reader,
+      log,
+    },
     {
       ...DEFAULT_ENGINE_CONFIG,
       workerId,
@@ -102,6 +133,7 @@ export async function createWorkerRuntime(
   let lastErrorClass: string | null = null;
 
   const beat = async (extra: Partial<HeartbeatRow>) => {
+    const health = dispatchClock.health();
     await store.upsertHeartbeat({
       workerId,
       startedAt,
@@ -119,6 +151,12 @@ export async function createWorkerRuntime(
       liveTestUntil: settings.liveTest?.until ?? null,
       liveSession: settings.liveTest?.session ?? null,
       allowListSize: settings.liveTest?.allowList.size ?? null,
+      clockStatus: settings.mode === 'LIVE_TEST' ? health.status : null,
+      clockCheckedAt: health.checkedAt,
+      clockOffsetMs:
+        health.offsetMs !== null && Math.abs(health.offsetMs) <= 2_147_483_647
+          ? health.offsetMs
+          : null,
       ...extra,
     });
   };
@@ -146,7 +184,14 @@ export async function createWorkerRuntime(
     extendSeries: () => series.extendAll(),
     async refreshQuota() {
       if (settings.mode !== 'LIVE_TEST') return 'skipped';
-      return engine.refreshQuota();
+      dispatchClock.beginRefresh();
+      let result: 'ok' | 'unavailable' = 'unavailable';
+      try {
+        result = await engine.refreshQuota();
+        return result;
+      } finally {
+        dispatchClock.completeRefresh(result === 'ok');
+      }
     },
     async close() {
       await store.close();

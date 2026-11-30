@@ -65,7 +65,7 @@ async function main() {
         : 'not configured (webhook answers 503)',
       messagingRead: env.integration?.line.channelAccessToken ? 'configured' : 'not configured',
       database: databaseTarget,
-      outboundMessaging: 'disabled (EP01)',
+      outboundMessaging: 'handled by the notification worker',
     },
     'FLOW API integration status',
   );
@@ -101,12 +101,18 @@ async function main() {
       await store?.close();
       process.exit(0);
     } catch (err) {
-      app.log.error({ err }, 'Error during shutdown');
+      app.log.error(
+        { errClass: err instanceof Error ? err.name : 'unknown' },
+        'Error during shutdown',
+      );
       process.exit(1);
     }
   };
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('message', (message) => {
+    if (message === 'shutdown') void shutdown('IPC shutdown');
+  });
 
   try {
     await app.listen({ host: env.host, port: env.port });

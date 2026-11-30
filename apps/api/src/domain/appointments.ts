@@ -410,7 +410,7 @@ export class AppointmentService {
     );
     if (existing?.resultId) return { id: existing.resultId, replayed: true };
     try {
-      return await this.store.transaction(async (tx) => {
+      return await retryWriteConflict(this.store, async (tx) => {
         const { destinations } = await this.validateAudience(actor, actor.user.id, input, tx);
         const id = newId();
         const bundle = this.bundleFrom(id, actor, input, timing, destinations, null, now);
@@ -1241,3 +1241,4 @@ function eventTypes(fields: string[]): AppointmentEventType[] {
     t.add('UPDATED');
   return [...t];
 }
+import { retryWriteConflict } from './transaction.js';

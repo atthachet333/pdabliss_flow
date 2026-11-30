@@ -69,6 +69,7 @@ export interface LiffPort {
   getIDToken(): string | null;
   /** `exp` (seconds) of the current ID token, if any. */
   getIdTokenExp(): number | null;
+  getIdTokenIssuedAt(): number | null;
 }
 
 export class ApiNetworkError extends Error {

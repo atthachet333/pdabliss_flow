@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import type { AppointmentSummaryDto, CategoryId } from '@flow/shared';
-import { ChevronRight, ArrowLeft, CalendarPlus } from '../../components/icons';
+import { memberColorHex } from '@flow/shared';
+import { ChevronRight, ArrowLeft, CalendarPlus, Receipt, Repeat } from '../../components/icons';
 import { Notice, Switch } from '../../components/ui';
 import {
   dateLabel,
@@ -65,6 +66,7 @@ export function CalendarPage() {
     if (view === 'month') {
       const d = new Date(Date.UTC(y, m - 1 + dir, 1)).toISOString().slice(0, 10);
       setAnchor(d);
+      setSelected(d);
     } else setAnchor(shift(anchor, dir * (view === 'week' ? 7 : 30)));
   };
 
@@ -169,8 +171,10 @@ function MonthGrid({
   onSelect: (d: string) => void;
 }) {
   const grid = useMemo(() => monthGrid(year, month), [year, month]);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
   const today = todayLocal();
   const prefix = `${year}-${String(month).padStart(2, '0')}`;
+  const focusable = grid.includes(selected) ? selected : grid.find((day) => day.startsWith(prefix));
   return (
     <div className="month" role="grid" aria-label="ปฏิทินรายเดือน">
       <div className="month__head" role="row">
@@ -180,33 +184,75 @@ function MonthGrid({
           </span>
         ))}
       </div>
-      <div className="month__body">
-        {grid.map((d) => {
-          const n = days[d] ?? 0;
-          const cats = [...new Set(items.filter((a) => onDay(a, d)).map((a) => a.category))].slice(
-            0,
-            3,
-          );
-          return (
-            <button
-              key={d}
-              type="button"
-              role="gridcell"
-              className={`day${d.startsWith(prefix) ? '' : ' day--out'}${d === today ? ' day--today' : ''}`}
-              aria-selected={d === selected}
-              aria-label={`${dateLabel(d)}${n ? ` มี ${n} นัด` : ''}`}
-              onClick={() => onSelect(d)}
-            >
-              <span className="day__n f-num">{Number(d.slice(8))}</span>
-              <span className="day__dots" aria-hidden>
-                {cats.map((c) => (
-                  <span key={c} className="dotc" data-theme={c} />
-                ))}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      {Array.from({ length: Math.ceil(grid.length / 7) }, (_, week) => (
+        <div className="month__week" role="row" key={grid[week * 7]}>
+          {grid.slice(week * 7, week * 7 + 7).map((d, weekday) => {
+            const n = days[d] ?? 0;
+            const visible = items.filter((a) => onDay(a, d));
+            const bills = visible.some((a) => a.kind === 'BILL');
+            const recurring = visible.some((a) => a.series);
+            const colors = [
+              ...new Map(visible.map((a) => [a.creator?.color ?? a.category, a])).values(),
+            ];
+            return (
+              <button
+                key={d}
+                type="button"
+                role="gridcell"
+                ref={(node) => {
+                  if (node) buttons.current.set(d, node);
+                  else buttons.current.delete(d);
+                }}
+                tabIndex={d === focusable ? 0 : -1}
+                aria-current={d === today ? 'date' : undefined}
+                className={`day${d.startsWith(prefix) ? '' : ' day--out'}${d === today ? ' day--today' : ''}`}
+                aria-selected={d === selected}
+                aria-label={`${dateLabel(d)}${n ? ` มี ${n} รายการ` : ''}${bills ? ' มีบิล' : ''}${recurring ? ' มีรายการทำซ้ำ' : ''}`}
+                onClick={() => onSelect(d)}
+                onKeyDown={(e) => {
+                  const steps: Record<string, number> = {
+                    ArrowLeft: -1,
+                    ArrowRight: 1,
+                    ArrowUp: -7,
+                    ArrowDown: 7,
+                    Home: -weekday,
+                    End: 6 - weekday,
+                  };
+                  const step = steps[e.key];
+                  if (step === undefined) return;
+                  e.preventDefault();
+                  const target = grid[week * 7 + weekday + step];
+                  if (target) {
+                    onSelect(target);
+                    buttons.current.get(target)?.focus();
+                  }
+                }}
+              >
+                <span className="day__n f-num">{Number(d.slice(8))}</span>
+                <span className="day__dots" aria-hidden>
+                  {colors.slice(0, bills && recurring ? 1 : 2).map((a) => (
+                    <span
+                      key={a.id}
+                      className="dotc"
+                      data-theme={a.category}
+                      style={
+                        a.creator ? { backgroundColor: memberColorHex(a.creator.color) } : undefined
+                      }
+                    />
+                  ))}
+                  {bills ? <Receipt /> : null}
+                  {recurring ? <Repeat /> : null}
+                </span>
+                {n > 2 ? (
+                  <span className="day__count" aria-hidden>
+                    {n > 99 ? '99+' : n}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+      ))}
     </div>
   );
 }

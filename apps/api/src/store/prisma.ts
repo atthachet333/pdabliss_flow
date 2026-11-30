@@ -35,6 +35,7 @@ import {
   type ControlRow,
   type DeliveryPatch,
   type DeliveryQuery,
+  type DeliverySuppressionScope,
   type DeliveryRow,
   type DeliveryStatus,
   type DueReminderRow,
@@ -605,10 +606,14 @@ export class PrismaStore implements Store {
   }
 
   // ───────── destinations
-  async getDestination(id: string) {
+  async getDestination(id: string, lock = false) {
+    if (lock) await this.db.$queryRaw`SELECT id FROM line_destinations WHERE id = ${id} FOR UPDATE`;
     return this.db.lineDestination.findUnique({ where: { id } });
   }
-  async getDestinationByTarget(lineTargetId: string) {
+  async getDestinationByTarget(lineTargetId: string, lock = false) {
+    if (lock)
+      await this.db
+        .$queryRaw`SELECT id FROM line_destinations WHERE lineTargetId = ${lineTargetId} FOR UPDATE`;
     return this.db.lineDestination.findUnique({ where: { lineTargetId } });
   }
   async getPrivateDestination(userId: string) {
@@ -929,13 +934,17 @@ export class PrismaStore implements Store {
   async listAudit(q: {
     workspaceId?: string;
     resourceTypes?: string[];
+    excludeResourceTypes?: string[];
     limit: number;
     offset?: number;
   }) {
     const rows = await this.db.auditLog.findMany({
       where: {
         ...(q.workspaceId ? { workspaceId: q.workspaceId } : {}),
-        ...(q.resourceTypes ? { resourceType: { in: q.resourceTypes } } : {}),
+        resourceType: {
+          ...(q.resourceTypes ? { in: q.resourceTypes } : {}),
+          ...(q.excludeResourceTypes ? { notIn: q.excludeResourceTypes } : {}),
+        },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       take: q.limit,
@@ -996,6 +1005,20 @@ export class PrismaStore implements Store {
       skip: q.offset ?? 0,
     });
     return rows.map(mapDelivery);
+  }
+  async suppressDeliveries(scope: DeliverySuppressionScope, reason: string, now: Date) {
+    const target =
+      'destinationId' in scope
+        ? Prisma.sql`d.destinationId = ${scope.destinationId}`
+        : Prisma.sql`EXISTS (SELECT 1 FROM appointments a WHERE a.id = d.appointmentId AND a.createdByUserId = ${scope.creatorId})`;
+    const workspace = scope.workspaceId
+      ? Prisma.sql`AND d.workspaceId = ${scope.workspaceId}`
+      : Prisma.empty;
+    return this.db.$executeRaw`
+      UPDATE notification_deliveries d
+      SET d.status = IF(d.maybeSent, 'DELIVERY_UNCERTAIN', 'SUPPRESSED'), d.reasonCode = ${reason},
+        d.leaseOwner = NULL, d.leaseUntil = NULL, d.completedAt = ${now}, d.updatedAt = ${now}
+      WHERE d.status IN ('PENDING', 'RETRY_PENDING', 'CLAIMED') AND ${target} ${workspace}`;
   }
   async countDeliveries(
     q: Omit<DeliveryQuery, 'limit' | 'offset' | 'order'> & { dueBefore?: Date },
@@ -1087,9 +1110,21 @@ export class PrismaStore implements Store {
     });
     return r._sum.estimatedCost ?? 0;
   }
-  async sumDeliveryCost(q: { statuses: DeliveryStatus[]; since: Date }) {
+  async sumDeliveryCost(q: {
+    statuses: DeliveryStatus[];
+    since: Date;
+    includeAmbiguousRetries?: boolean;
+  }) {
     const r = await this.db.notificationDelivery.aggregate({
-      where: { status: { in: q.statuses }, updatedAt: { gte: q.since } },
+      where: {
+        OR: [
+          { status: { in: q.statuses } },
+          ...(q.includeAmbiguousRetries
+            ? [{ status: 'RETRY_PENDING' as const, maybeSent: true }]
+            : []),
+        ],
+        updatedAt: { gte: q.since },
+      },
       _sum: { estimatedCost: true },
       _count: { _all: true },
     });
@@ -1103,7 +1138,15 @@ export class PrismaStore implements Store {
     });
     return r?.acceptedAt ?? null;
   }
-  async getControl() {
+  async getControl(lock = false) {
+    if (lock) {
+      // Return the locking read itself. A plain read here would open a snapshot before
+      // the reservation takes its quota row lock and could surface MariaDB ER_CHECKREAD.
+      const [control] = await this.db.$queryRaw<ControlRow[]>`
+        SELECT id, state, reason, changedByUserId, changedAt, quarantineBefore, version, updatedAt
+        FROM notification_control WHERE id = 'global' FOR UPDATE`;
+      return control ?? null;
+    }
     return (await this.db.notificationControl.findUnique({
       where: { id: 'global' },
     })) as ControlRow | null;
@@ -1177,12 +1220,21 @@ export class PrismaStore implements Store {
       take: q.limit,
     });
   }
-  async getLineFriend(lineUserId: string) {
+  async getLineFriend(lineUserId: string, lock = false) {
+    if (lock)
+      await this.db
+        .$queryRaw`SELECT id FROM line_friends WHERE lineUserId = ${lineUserId} FOR UPDATE`;
     return this.db.lineFriend.findUnique({ where: { lineUserId } });
   }
   async upsertLineFriend(row: LineFriendRow) {
     const { id: _id, lineUserId, createdAt: _c, ...rest } = row;
     await guarded(this.db.lineFriend.upsert({ where: { lineUserId }, create: row, update: rest }));
+  }
+  async updateLineFriendProfile(lineUserId: string, eventAt: Date, name: string, observedAt: Date) {
+    await this.db.lineFriend.updateMany({
+      where: { lineUserId, lastEventAt: eventAt, status: 'FOLLOWING' },
+      data: { displayName: name, profileObservedAt: observedAt, updatedAt: observedAt },
+    });
   }
   async listLineFriends(q: {
     lineUserIds?: string[];

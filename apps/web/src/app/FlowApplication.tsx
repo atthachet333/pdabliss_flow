@@ -168,9 +168,12 @@ export function FlowApplication({
             </div>
           }
         >
-          {me.permissions.ownerConsole ? <AdminCenter /> : <Navigate to="/today" replace />}
+          {me.permissions.ownerConsole ? (
+            <AdminCenter feedback={<Toasts items={toasts.items} />} />
+          ) : (
+            <Navigate to="/today" replace />
+          )}
         </Suspense>
-        <Toasts items={toasts.items} />
       </AppProvider>
     );
 
@@ -190,6 +193,7 @@ export function FlowApplication({
               ) : null}
             </NavLink>
           ) : null}
+          <Toasts items={toasts.items} />
         </header>
         <main className="app-main" id="main">
           <Routes>
@@ -225,7 +229,6 @@ export function FlowApplication({
           </Routes>
         </main>
         <TabBar me={me} />
-        <Toasts items={toasts.items} />
       </div>
     </AppProvider>
   );
