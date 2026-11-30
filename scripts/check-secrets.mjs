@@ -11,7 +11,17 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-showcase', '.git', '.qa', 'coverage']);
+// Mirrors .gitignore for the non-Git walk (e.g. an EP05 release directory). `generated` is the
+// Prisma client produced at build time (apps/api/src/generated, gitignored).
+const SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'dist-showcase',
+  '.git',
+  '.qa',
+  'coverage',
+  'generated',
+]);
 const SKIP_FILES = new Set(['package-lock.json']);
 
 // A synthetic test ID is a single repeated character (e.g. U + 'a' × 32) and is allowed.
