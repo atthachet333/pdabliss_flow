@@ -25,6 +25,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# `powershell -File ... -Step a,b,c` passes ONE string "a,b,c" (no array binding with -File).
+$Step = @($Step | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 . (Join-Path $PSScriptRoot 'flow-lib.ps1')
 Initialize-FlowDirs
 $Release = (Resolve-Path -LiteralPath $Release).Path
@@ -95,6 +97,14 @@ foreach ($s in $Step) {
     'control-init' {
       $r = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'control-init', '--confirm')
       $r.out | ForEach-Object { Write-Host "   $_" }
+      if ($r.code -eq 3) {
+        # The committed EP03 migration SEEDS the control row as RUNNING, so a freshly migrated
+        # deployment database is never "absent". Passive deployment requires EMERGENCY_STOP:
+        # apply the audited, never-resuming emergency-stop (stopping is always the safe direction).
+        Write-Host '   control row exists and is not EMERGENCY_STOP (migration seed): applying audited emergency-stop'
+        $r = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'emergency-stop', '--confirm')
+        $r.out | ForEach-Object { Write-Host "   $_" }
+      }
       $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
       $json = ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
       $ok = $r.code -eq 0 -and $json.control.state -eq 'EMERGENCY_STOP'
@@ -146,7 +156,7 @@ foreach ($s in $Step) {
       foreach ($n in $api, $gw) {
         $p = $pm | Where-Object name -eq $n
         Add-Check "$n online from release" ([bool]$p -and $p.status -eq 'online' -and $p.cwd -eq $Release -and $p.restarts -eq 0) $(if ($p) { "$($p.status) restarts=$($p.restarts) release=$($p.flowEnv.FLOW_RELEASE_ID)" } else { 'absent' }) 'online, 0 restarts, this release'
-        Add-Check "$n env hygiene" ([bool]$p -and $p.filterEnv -and @($p.secretLikeEnvKeys).Count -eq 0 -and $p.flowEnv.NODE_ENV -eq 'production') $(if ($p) { "filter_env=$($p.filterEnv) secretKeys=$(@($p.secretLikeEnvKeys).Count)" } else { 'absent' }) 'filter_env, no secret keys in PM2 env'
+        Add-Check "$n env hygiene" ([bool]$p -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0 -and $p.flowEnv.NODE_ENV -eq 'production') $(if ($p) { "secretKeys=$(@($p.secretLikeEnvKeys).Count) [$($p.secretLikeEnvKeys -join ',')] outsideAllowList=$(@($p.envKeysOutsideAllowList).Count) [$($p.envKeysOutsideAllowList -join ',')]" } else { 'absent' }) 'no secret-like and no non-allow-listed keys in the PM2 env'
       }
       $w = $pm | Where-Object name -eq $wk
       Add-Check 'worker not running' (-not $w -or $w.status -ne 'online') $(if ($w) { $w.status } else { 'not registered' }) 'not running'

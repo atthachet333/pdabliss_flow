@@ -82,6 +82,9 @@ const common = (name) => ({
   min_uptime: '30s',
   restart_delay: 5000,
   watch: false,
+  // PM2 7.0.4 ignores a boolean filter_env (Common.js tests filter_env.length). The real protection:
+  // scripts/flow-lib.ps1 starts the pm2 CLI with a cleared, allow-listed environment, and verify
+  // fails on any secret-like or non-allow-listed key in a FLOW process environment.
   filter_env: true,
   merge_logs: true,
   time: true,
@@ -100,7 +103,9 @@ const common = (name) => ({
 module.exports = {
   apps: [
     { ...common('api'), script: 'apps/api/dist/server.js' },
-    { ...common('gateway'), script: 'apps/api/dist/gateway.js' },
+    // gateway-main.js, not gateway.js: PM2 loads scripts through its own container, so the
+    // direct-run check in gateway.js never fires (process online, nothing bound - EP05 rehearsal).
+    { ...common('gateway'), script: 'apps/api/dist/gateway-main.js' },
     {
       ...common('worker'),
       script: 'apps/worker/dist/index.js',

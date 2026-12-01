@@ -39,7 +39,7 @@ const stop = { exec_mode: 'fork', instances: 1, shutdown_with_message: true, kil
 module.exports = {
   apps: [
     { ...stop, name: 'flow-api', script: 'apps/api/dist/server.js' },
-    { ...stop, name: 'flow-gateway', script: 'apps/api/dist/gateway.js' },
+    { ...stop, name: 'flow-gateway', script: 'apps/api/dist/gateway-main.js' },
     {
       ...stop,
       name: 'flow-worker',

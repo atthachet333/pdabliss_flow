@@ -35,6 +35,14 @@ process.stdin.on('end', () => {
     'GATEWAY_PORT',
     'FLOW_OUTBOUND_MODE',
   ];
+  const EXPECTED_ENV = new Set(
+    [
+      ...['SystemRoot', 'SystemDrive', 'windir', 'PATH', 'Path', 'PATHEXT', 'TEMP', 'TMP'],
+      ...['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'COMPUTERNAME'],
+      ...['USERNAME', 'USERDOMAIN', 'ProgramFiles', 'ProgramData', 'NUMBER_OF_PROCESSORS'],
+      ...['PROCESSOR_ARCHITECTURE', 'OS', 'ComSpec', 'FLOW_PM2_TARGET', ...FLOW_KEYS],
+    ].map((k) => k.toLowerCase()),
+  );
   const rows = list.map((p) => {
     const e = p.pm2_env ?? {};
     const env = { ...(e.env ?? {}) };
@@ -59,6 +67,11 @@ process.stdin.on('end', () => {
       );
       row.flowEnv = Object.fromEntries(
         FLOW_KEYS.filter((k) => env[k] ?? e[k]).map((k) => [k, env[k] ?? e[k]]),
+      );
+      // Names (never values) of app environment keys outside the expected set: the OS allow-list
+      // of deploy/ecosystem.config.cjs and scripts/flow-lib.ps1, the FLOW keys and PM2's own.
+      row.envKeysOutsideAllowList = Object.keys(env).filter(
+        (k) => !EXPECTED_ENV.has(k.toLowerCase()) && !/^(pm2_|pm_|unique_id$)/i.test(k),
       );
       row.filterEnv = e.filter_env === true;
     }

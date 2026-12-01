@@ -171,7 +171,7 @@ $flow = @($pm | Where-Object { $_.name -like "$($cfg.prefix)-*" -and ($cfg.prefi
 $foreignNames = @($pm | Where-Object { $_.name -in "$($cfg.prefix)-api", "$($cfg.prefix)-gateway", "$($cfg.prefix)-worker" -and -not ($_.cwd -like "$FlowReleases\*") })
 C 'pm2.names' $(if (-not $pm2Ok) { 'BLOCKED' } elseif ($foreignNames.Count) { 'FAIL' } else { 'PASS' }) $(if ($flow.Count) { ($flow | ForEach-Object { "$($_.name)=$($_.status)/r$($_.restarts)" }) -join ' ' } else { 'no FLOW processes registered' }) 'FLOW names unused or owned by a FLOW release' 'Never reuse a name owned by another system.' 'G'
 foreach ($p in $flow) {
-  C "pm2.env.$($p.name)" $(if ($p.filterEnv -and @($p.secretLikeEnvKeys).Count -eq 0) { 'PASS' } else { 'FAIL' }) "filter_env=$($p.filterEnv) secret-like keys=$(@($p.secretLikeEnvKeys).Count)" 'no secrets in PM2 env (dump.pm2)' 'Restart from deploy\ecosystem.config.cjs.' 'G'
+  C "pm2.env.$($p.name)" $(if (@($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0) { 'PASS' } else { 'FAIL' }) "secret-like keys=$(@($p.secretLikeEnvKeys).Count) outside allow-list=$(@($p.envKeysOutsideAllowList).Count) [$($p.envKeysOutsideAllowList -join ',')]" 'no secret-like / non-allow-listed keys in PM2 env (dump.pm2)' 'Restart from deploy\ecosystem.config.cjs.' 'G'
 }
 $wk = $pm | Where-Object name -eq "$($cfg.prefix)-worker"
 C 'worker.state' $(if (-not $pm2Ok) { 'BLOCKED' } elseif (-not $wk -or $wk.status -ne 'online') { 'PASS' } else { 'AWAITING_APPROVAL' }) $(if ($wk) { $wk.status } else { 'not registered' }) 'not running until owner approves a DISABLED startup' '' 'M'

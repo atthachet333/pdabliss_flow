@@ -160,12 +160,30 @@ function Assert-FlowPm2Routable {
   return $s
 }
 
-# Runs the exact pm2.cmd with the pinned PM2_HOME. Callers use Get-FlowPm2 / Invoke-FlowPm2Mutation.
+# The ONLY environment the pm2 CLI ever sees. PM2 7.0.4 ignores `filter_env: true` (Common.js:182
+# tests `filter_env.length`, undefined for a boolean) and copies the CLI's whole environment into
+# every started app and, on `pm2 save`, into the shared dump.pm2. The caller's shell may carry
+# session tokens, so the CLI is started with a cleared environment: this allow-list + PM2_HOME.
+$FlowPm2EnvAllow = @('SystemRoot', 'SystemDrive', 'windir', 'Path', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA',
+  'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'COMPUTERNAME', 'USERNAME', 'USERDOMAIN', 'ProgramFiles', 'ProgramData',
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'ComSpec', 'FLOW_PM2_TARGET')
+
+# Runs the exact pm2.cmd with the pinned PM2_HOME and the allow-listed environment. Returns stdout
+# and stderr lines; leaves the exit code in $LASTEXITCODE. Callers use Get-FlowPm2 / Invoke-FlowPm2Mutation.
 function Invoke-FlowPm2Cli([string[]]$Pm2Args) {
-  $ErrorActionPreference = 'Continue' # PS 5.1: PM2 notices on stderr must not abort; exit code decides
-  $old = $env:PM2_HOME; $env:PM2_HOME = $FlowPm2Home
-  try { & $FlowPm2Cmd @Pm2Args }
-  finally { if ($null -eq $old) { Remove-Item Env:PM2_HOME -ErrorAction SilentlyContinue } else { $env:PM2_HOME = $old } }
+  $quoted = @($Pm2Args | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+  $psi = New-Object Diagnostics.ProcessStartInfo ([Environment]::GetEnvironmentVariable('ComSpec'))
+  $psi.Arguments = "/d /s /c `"`"$FlowPm2Cmd`" $quoted`""
+  $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+  $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+  $psi.EnvironmentVariables.Clear()
+  foreach ($k in $FlowPm2EnvAllow) { $v = [Environment]::GetEnvironmentVariable($k); if ($v) { $psi.EnvironmentVariables[$k] = $v } }
+  $psi.EnvironmentVariables['PM2_HOME'] = $FlowPm2Home
+  $proc = [Diagnostics.Process]::Start($psi)
+  $so = $proc.StandardOutput.ReadToEndAsync(); $se = $proc.StandardError.ReadToEndAsync()
+  $proc.WaitForExit()
+  $global:LASTEXITCODE = $proc.ExitCode
+  return @(($so.Result -split "`r?`n") + ($se.Result -split "`r?`n") | Where-Object { $_ -ne '' })
 }
 
 function Assert-FlowPm2Unchanged($Before, [string]$Operation) {
@@ -181,7 +199,8 @@ function Assert-FlowPm2Unchanged($Before, [string]$Operation) {
 function Get-FlowPm2 {
   $ErrorActionPreference = 'Continue'
   $before = Assert-FlowPm2Routable
-  $json = (Invoke-FlowPm2Cli @('jlist') 2>$null | & node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs')) -join ''
+  $raw = @(Invoke-FlowPm2Cli @('jlist'))
+  $json = (($raw | Where-Object { $_ -match '^\s*\[' } | Select-Object -Last 1) | & node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs')) -join ''
   Assert-FlowPm2Unchanged $before 'jlist'
   if (-not $json) { return @() }
   # PowerShell 5.1 emits a JSON array as ONE pipeline object; ForEach-Object unrolls it.
@@ -192,7 +211,7 @@ function Get-FlowPm2 {
 # the exit code is returned and also left in $LASTEXITCODE.
 function Invoke-FlowPm2Mutation([string]$Operation, [string[]]$Pm2Args) {
   $before = Assert-FlowPm2Routable
-  $out = @(Invoke-FlowPm2Cli $Pm2Args 2>&1 | ForEach-Object { "$_" })
+  $out = @(Invoke-FlowPm2Cli $Pm2Args)
   $code = $LASTEXITCODE
   Assert-FlowPm2Unchanged $before $Operation
   $global:LASTEXITCODE = $code

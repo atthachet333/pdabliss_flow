@@ -297,9 +297,11 @@ export function createGateway(opts: GatewayOptions): Server {
   });
 }
 
-const isEntrypoint =
-  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isEntrypoint) {
+/**
+ * Starts the loopback gateway from the environment (GATEWAY_PORT, API_PORT, GATEWAY_WEB_DIST).
+ * Used by `node gateway.js` (direct run) and by gateway-main.ts (supervised runs).
+ */
+export function startGateway(options: { handleSignals?: boolean } = {}): Server {
   const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
   const port = Number(process.env.GATEWAY_PORT ?? 6769);
   const opts: GatewayOptions = {
@@ -309,12 +311,23 @@ if (isEntrypoint) {
   };
   const server = createGateway(opts);
   server.listen(port, '127.0.0.1', () => {
-    console.log(`FLOW gateway on http://127.0.0.1:${port} → API 127.0.0.1:${opts.apiPort}`);
+    const address = server.address();
+    const bound = address && typeof address === 'object' ? address.port : port;
+    console.log(`FLOW gateway on http://127.0.0.1:${bound} → API 127.0.0.1:${opts.apiPort}`);
   });
-  const stop = () => server.close(() => process.exit(0));
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
-  process.on('message', (message) => {
-    if (message === 'shutdown') stop();
-  });
+  if (options.handleSignals !== false) {
+    const stop = () => server.close(() => process.exit(0));
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+    process.on('message', (message) => {
+      if (message === 'shutdown') stop();
+    });
+  }
+  return server;
 }
+
+// Direct run only (`node apps/api/dist/gateway.js`). Under a process supervisor such as PM2 the
+// script is loaded by the supervisor's container, so argv[1] is not this file: use gateway-main.
+const isEntrypoint =
+  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint) startGateway();
