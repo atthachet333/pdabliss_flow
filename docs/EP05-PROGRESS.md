@@ -84,20 +84,20 @@ Non-interference baseline captured 22:49:51 (`shared\evidence\20261130-224951-ba
 
 ## Phase table
 
-| Phase                                 | Status                                              | Next executable action                                                                                 |
-| ------------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| 0 Baseline                            | PASS                                                | —                                                                                                      |
-| A Server preflight + non-interference | PASS                                                | baseline saved; compare after each phase (`flow-doctor.ps1 -CompareTo <baseline>`)                     |
-| B Time sync                           | PASS                                                | worker gate re-checks synchronised status                                                              |
-| C Production guards                   | PASS (unit) / real DB pending                       | rehearsal on `pdabliss_flow_rehearsal` after E                                                         |
-| D Candidate                           | IN_PROGRESS                                         | session 3 candidate staged (see below); full gate incl. `npm run test:db` after E; push                |
-| E–F DB provision + migrate            | BLOCKED (owner)                                     | owner runs `flow-db-provision.ps1` in a normal PowerShell window; then rehearsal -> production migrate |
-| G PM2 passive                         | NOT_STARTED (unblocked by PM2 guard; waits for E–F) | elevated shell: `flow-deploy.ps1 -Target production -Step identity,migrate,control-init,start,verify`  |
-| H Cloudflare                          | BLOCKED (owner)                                     | owner adds `flow.pdabliss.com` -> HTTP `127.0.0.1:6769` on the *.pdabliss.com tunnel                   |
-| I–K Security / backup / monitoring    | NOT_STARTED                                         | after G                                                                                                |
-| L Passive acceptance                  | NOT_STARTED                                         |                                                                                                        |
-| M Disabled worker                     | NOT_STARTED                                         | AWAITING_APPROVAL once L passes                                                                        |
-| N–O LINE activation / pilot           | NOT_STARTED                                         | each step separately gated                                                                             |
+| Phase                                 | Status                                                            | Next executable action                                                                                              |
+| ------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 0 Baseline                            | PASS                                                              | —                                                                                                                   |
+| A Server preflight + non-interference | PASS                                                              | baseline saved; compare after each phase (`flow-doctor.ps1 -CompareTo <baseline>`)                                  |
+| B Time sync                           | PASS                                                              | worker gate re-checks synchronised status                                                                           |
+| C Production guards                   | PASS (unit) / real DB pending                                     | rehearsal on `pdabliss_flow_rehearsal` after E                                                                      |
+| D Candidate                           | IN_PROGRESS                                                       | session 3 candidate staged (see below); full gate incl. `npm run test:db` after E; push                             |
+| E–F DB provision + migrate            | PARTIAL → AWAITING owner re-run (corrected, resumable script)     | owner re-runs `flow-db-provision.ps1` once; agent verifies with `-VerifyOnly`; then rehearsal -> production migrate |
+| G PM2 passive                         | NOT_STARTED (unblocked by PM2 guard; waits for E–F)               | elevated shell: `flow-deploy.ps1 -Target production -Step identity,migrate,control-init,start,verify`               |
+| H Cloudflare                          | ROUTE VERIFIED (owner-created 2026-12-01); HTTPS health pending G | after G: public `https://flow.pdabliss.com/api/health` = 200                                                        |
+| I–K Security / backup / monitoring    | NOT_STARTED                                                       | after G                                                                                                             |
+| L Passive acceptance                  | NOT_STARTED                                                       |                                                                                                                     |
+| M Disabled worker                     | NOT_STARTED                                                       | AWAITING_APPROVAL once L passes                                                                                     |
+| N–O LINE activation / pilot           | NOT_STARTED                                                       | each step separately gated                                                                                          |
 
 Resources created by EP05 so far (all FLOW-owned): `D:\S2A_PROJECT\PDA_BLISS_FLOW\{shared\evidence,logs}`; W32Time start type changed to Automatic (owner-approved, system-wide). No database, account, PM2 process, tunnel route or scheduled task has been created.
 Real LINE messages sent in EP05: **0**.
@@ -157,11 +157,11 @@ Full record: [EP05-PM2-DAEMON.md](EP05-PM2-DAEMON.md). Summary:
 
 ### Owner actions (consolidated)
 
-| #   | Action                                                                                                                                                                                                                                                                                | Needed for                   | Status          |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | --------------- |
-| 1   | As **This PC**, in a PowerShell window: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-db-provision.ps1` and enter the MariaDB administrator login at the masked prompt. It writes `PDA_BLISS_FLOW\logs\provision-*.log` (verifiable) | E–F, `test:db`, rehearsal, G | BLOCKED (owner) |
-| 2   | Cloudflare dashboard: public hostname `flow.pdabliss.com` → `http://127.0.0.1:6769` on the tunnel that serves `*.pdabliss.com` (metrics :20241). Only after G passes locally                                                                                                          | H                            | BLOCKED (owner) |
-| 3   | Optional: approve removal of orphan PM2 daemon 32820 + `pm2.pid` = 2228 (EP05-PM2-DAEMON.md §3)                                                                                                                                                                                       | not FLOW                     | AWAITING        |
+| #   | Action                                                                                                                                                                                                                                                                                | Needed for                   | Status                                                                     |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------- |
+| 1   | As **This PC**, in a PowerShell window: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-db-provision.ps1` and enter the MariaDB administrator login at the masked prompt. It writes `PDA_BLISS_FLOW\logs\provision-*.log` (verifiable) | E–F, `test:db`, rehearsal, G | PARTIAL 19:11 (9 credentials lost) → re-run of the corrected script needed |
+| 2   | Cloudflare dashboard: public hostname `flow.pdabliss.com` → `http://127.0.0.1:6769` on the tunnel that serves `*.pdabliss.com` (metrics :20241). Only after G passes locally                                                                                                          | H                            | DONE (owner 2026-12-01), route verified by agent                           |
+| 3   | Optional: approve removal of orphan PM2 daemon 32820 + `pm2.pid` = 2228 (EP05-PM2-DAEMON.md §3)                                                                                                                                                                                       | not FLOW                     | AWAITING                                                                   |
 
 ### Next executable actions (agent, after owner action 1)
 
@@ -170,3 +170,38 @@ Full record: [EP05-PM2-DAEMON.md](EP05-PM2-DAEMON.md). Summary:
 3. Production G (passive, worker never started), then H after owner action 2.
 
 Real LINE messages sent in EP05: **0**. Webhook, LINE Login publication, Rich Menu, group delivery, worker: all untouched.
+
+## Session 3 (continued) — 2026-12-01 19:11–19:35 +07:00 — partial database provisioning and recovery
+
+### What happened (owner run at 19:11, log `PDA_BLISS_FLOW\logs\provision-20261201-191131.log`)
+
+Administrator login succeeded; the 5 databases were created and all 9 FLOW accounts were created with new random passwords and schema-level grants; then the script failed with `An object at the specified path C:\Users\THISPC~1 does not exist.` before writing any protected file.
+
+### Root cause (reproduced)
+
+- `%TEMP%` on this host is the 8.3 short path `C:\Users\THISPC~1\AppData\Local\Temp` (user name contains a space; 8.3 names enabled on C:). Profile = `C:\Users\This PC` (registry ProfileList for the user SID = `[Environment]::GetFolderPath('UserProfile')` = `%USERPROFILE%`).
+- The admin option file was created in `%TEMP%`. In the `finally` block, `Remove-Item -LiteralPath <short path>` throws a **terminating** `FileSystemProviderStrings.ItemDoesNotExist` in Windows PowerShell 5.1 **when the current location is on drive C:** (the default for a normal window: `C:\Users\This PC`); `-ErrorAction SilentlyContinue` does not suppress terminating errors; the `trap` exited. Reproduced with a dummy file: fails from `C:\Users\This PC` and `C:\Windows\System32`, works from `D:\` (which is why session 2's tests passed).
+- Design flaw behind the damage: the generated passwords were persisted only **after** the account changes. Result: **all 9 credentials lost** (accounts exist with passwords nobody holds), no protected file written, and the admin option file left on disk.
+
+### Recovery actions (agent, 19:15–19:35)
+
+- **Leftover admin option file** `C:\Users\This PC\AppData\Local\Temp\flow-prov-c8da….cnf` (ACL: `This PC` only) was overwritten with zeros and deleted without being read. It existed 19:11:39–~19:15. Rotating the MariaDB administrator password is at the owner's discretion (exposure limited to the owner's own account).
+- **Database state** (MariaDB datadir, read-only): `pdabliss_flow`, `_rehearsal`, `_restore`, `_test`, `_shadow` all exist since 19:11:40, empty (only `db.opt`), utf8mb4 / utf8mb4_unicode_ci. No other `*flow*` schema. Nothing to drop or reset.
+- **`scripts/flow-db-provision.ps1` rewritten** (commit `2c8cae9`): long profile path from Windows, never `%TEMP%`; protected folders/files created with SID-based ACLs from the first byte (you + SYSTEM; `test.env` and temporary option files you only), atomic writes, ACL verification; every stored credential tested by logging in as the account; working credentials kept, missing/non-authenticating ones recovered; **each new credential written to its protected file before it is applied**, then verified by login + `SHOW GRANTS` privilege sets (same reading as `policy.ts`); temporary secrets overwritten + deleted with .NET on every exit path; new `-VerifyOnly` (no admin) and `-SelfTest` modes. `flow-release.ps1` tar cleanup fixed for the same PS 5.1 bug.
+- **Self-test** (scratch folder, started from `C:\Users\This PC`): 11/11 PASS elevated and 11/11 PASS under a limited (non-elevated) token — profile resolution, folder/file ACLs (exactly `This PC` + SYSTEM, not inherited), atomic replace, user-only option file, option-file removal with the current location on C:, no leftovers, and MariaDB authentication-failure handling with a path containing a space.
+- **`-VerifyOnly` on the real location** (no admin): protected folders created (`.pdabliss`, `.pdabliss\flow`: `This PC` + SYSTEM; `.provision`: `This PC` only); all 9 accounts `MISSING`, 6 files missing → recovery needed, as expected.
+
+### Why the administrator credential is needed once more
+
+Only an administrator can set the password of an existing MariaDB account; no FLOW account holds `CREATE USER`. The 9 FLOW accounts are recovered by the corrected script (password written to the protected file first, then applied, then verified by logging in). No other account or database is touched; databases are not recreated.
+
+### Cloudflare (owner-created, verified by the agent)
+
+- Tunnel `Cloudflared` (metrics :20241, the `*.pdabliss.com` tunnel) config version 41 → **42**: exactly one new rule `flow.pdabliss.com -> http://127.0.0.1:6769` (no path, default origin settings). Tunnel :20242 unchanged (v12). No rule for the rehearsal ports 36768/36769.
+- Public DNS (1.1.1.1): proxied A/AAAA records. The server's own resolver still caches the earlier NXDOMAIN (not flushed: system cache).
+- Via the Cloudflare edge: `https://flow.pdabliss.com/` and `/api/health` → **502 from Cloudflare** (origin closed). Ports 6768/6769 free → nothing else can be exposed through the route. Not deployed yet.
+
+### Next checkpoint
+
+1. Owner: one run of the corrected script (see owner actions below).
+2. Agent: `flow-db-provision.ps1 -VerifyOnly` (all 9 OK), doctor, `npm run test:db`, push, production-eligible candidate, rehearsal (elevated, PM2 guard), backup + restore drill, production G, H health, non-interference.
