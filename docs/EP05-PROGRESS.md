@@ -149,4 +149,24 @@ Full record: [EP05-PM2-DAEMON.md](EP05-PM2-DAEMON.md). Summary:
 - Non-interference vs `20261130-224951-baseline-pre-ep05.json`: only `pdabliss-property-backend` restarts 74 → 76 (pre-existing, not FLOW, untouched). Evidence `shared\evidence\20261201-190122-noninterference.json`.
 - Owner actions re-checked on the server: `%USERPROFILE%\.pdabliss\flow` still absent, no `provision-*.log`; tunnels :20241 v41 / :20242 v12 have no `flow.pdabliss.com` rule; DNS NXDOMAIN → both still **BLOCKED (owner)**.
 
+### Release candidate (19:04–19:06) — staged, identity PASS, reproducible
+
+- Local commit `e2e91102e0958db1b587669fd92bb1978469c543` (PM2 guard + docs; not pushed — push stays after `npm run test:db`, which needs E).
+- `D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261201-190401-flow-e2e9110`: pinned npm 11.21.3, node v24.19.0, lockfile `db76d50bd543d29e…`, build 66 s, showcase excluded, file-pattern secret scan PASS (318 files), configured-value scan SKIPPED (no protected files yet), manifest read-only. `flow-deploy -Target rehearsal -Step identity` PASS.
+- **Reproducibility:** web `96e2645ed31d…` (53), api `f63aa9d30d51…` (234), worker `cf0ee703577b…` (6), shared `d1680f4332a5…` (57), lockfile and the 4 migration checksums are **byte-identical** to `20261130-230220-flow-577bc98`. The negative start-up evidence of session 2 therefore applies unchanged to this candidate. This is the candidate for rehearsal; production promotion still needs `test:db`, rehearsal and push.
+
+### Owner actions (consolidated)
+
+| #   | Action                                                                                                                                                                                                                                                                                | Needed for                   | Status          |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | --------------- |
+| 1   | As **This PC**, in a PowerShell window: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-db-provision.ps1` and enter the MariaDB administrator login at the masked prompt. It writes `PDA_BLISS_FLOW\logs\provision-*.log` (verifiable) | E–F, `test:db`, rehearsal, G | BLOCKED (owner) |
+| 2   | Cloudflare dashboard: public hostname `flow.pdabliss.com` → `http://127.0.0.1:6769` on the tunnel that serves `*.pdabliss.com` (metrics :20241). Only after G passes locally                                                                                                          | H                            | BLOCKED (owner) |
+| 3   | Optional: approve removal of orphan PM2 daemon 32820 + `pm2.pid` = 2228 (EP05-PM2-DAEMON.md §3)                                                                                                                                                                                       | not FLOW                     | AWAITING        |
+
+### Next executable actions (agent, after owner action 1)
+
+1. Doctor + `npm run test:db` (MariaDB suite on `pdabliss_flow_test`) → push `main` → production-eligible candidate (`flow-release.ps1` without `-AllowUnpushed`; reused if digests match).
+2. Rehearsal on `pdabliss_flow_rehearsal`: `flow-deploy.ps1 -Target rehearsal -Step identity,migrate,control-init,start,verify,stop` from an **elevated** shell (the PM2 guard refuses otherwise), backup + restore drill, non-interference compare.
+3. Production G (passive, worker never started), then H after owner action 2.
+
 Real LINE messages sent in EP05: **0**. Webhook, LINE Login publication, Rich Menu, group delivery, worker: all untouched.
