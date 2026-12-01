@@ -157,11 +157,11 @@ Full record: [EP05-PM2-DAEMON.md](EP05-PM2-DAEMON.md). Summary:
 
 ### Owner actions (consolidated)
 
-| #   | Action                                                                                                                                                                                                                                                                                | Needed for                   | Status                                                                                  |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | --------------------------------------------------------------------------------------- |
-| 1   | As **This PC**, in a PowerShell window: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-db-provision.ps1` and enter the MariaDB administrator login at the masked prompt. It writes `PDA_BLISS_FLOW\logs\provision-*.log` (verifiable) | E–F, `test:db`, rehearsal, G | PARTIAL (19:11, 19:43): flow_prod_app OK; 8 to recover → one run of the verified script |
-| 2   | Cloudflare dashboard: public hostname `flow.pdabliss.com` → `http://127.0.0.1:6769` on the tunnel that serves `*.pdabliss.com` (metrics :20241). Only after G passes locally                                                                                                          | H                            | DONE (owner 2026-12-01), route verified by agent                                        |
-| 3   | Optional: approve removal of orphan PM2 daemon 32820 + `pm2.pid` = 2228 (EP05-PM2-DAEMON.md §3)                                                                                                                                                                                       | not FLOW                     | AWAITING                                                                                |
+| #   | Action                                                                                                                                                                                                                                                                                | Needed for                   | Status                                           |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- | ------------------------------------------------ |
+| 1   | As **This PC**, in a PowerShell window: `powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-db-provision.ps1` and enter the MariaDB administrator login at the masked prompt. It writes `PDA_BLISS_FLOW\logs\provision-*.log` (verifiable) | E–F, `test:db`, rehearsal, G | DONE (owner 21:06) and verified by agent         |
+| 2   | Cloudflare dashboard: public hostname `flow.pdabliss.com` → `http://127.0.0.1:6769` on the tunnel that serves `*.pdabliss.com` (metrics :20241). Only after G passes locally                                                                                                          | H                            | DONE (owner 2026-12-01), route verified by agent |
+| 3   | Optional: approve removal of orphan PM2 daemon 32820 + `pm2.pid` = 2228 (EP05-PM2-DAEMON.md §3)                                                                                                                                                                                       | not FLOW                     | AWAITING                                         |
 
 ### Next executable actions (agent, after owner action 1)
 
@@ -243,3 +243,25 @@ The new tests also found two defects of the same rewrite **before** any owner ru
 ### Next checkpoint
 
 One owner run of `flow-db-provision.ps1` (8 accounts to recover; admin login requested once). Then agent: `-VerifyOnly` (9 OK), doctor, `npm run test:db`, push, production-eligible candidate, rehearsal, backup + restore drill, production G, H health, non-interference.
+
+## Session 3 (continued) — 2026-12-01 21:07–21:30 +07:00 — provisioning verified; production guard finding
+
+- **Owner run 21:06:56 (`provision-20261201-210656.log`): DONE.** Exactly the 8 accounts recovered, `flow_prod_app` kept, 18 account entries (localhost + 127.0.0.1 only), admin session closed.
+- **Independent verification** (`flow-db-provision.ps1 -VerifyOnly` from `C:\Windows\System32`): all 9 accounts authenticate with exactly their own grants; all 6 file ACLs as intended; no lock, scratch, `.tmp-` or legacy `%TEMP%` files.
+- **MariaDB integration suite:** `db.mjs deploy test` applied the 4 committed migrations to `pdabliss_flow_test`; `npm run test:db` **86/86 PASS** (66 s).
+- **Push:** `origin/main` `397b8a6..c2e062a` (10 commits, fast-forward). No TS/JS changed since the last full gate (`e3dbf12`: 376 unit tests), so that evidence stands.
+- **Production-eligible candidate** `D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261201-211846-flow-c2e062a` from the pushed commit (no `-AllowUnpushed`): pinned npm 11.21.3, file-pattern secret scan PASS (320 files), **configured-value scan PASS** (now against all protected files), identity PASS, artifacts byte-identical to the earlier candidates.
+
+### Production guard finding — BLOCKED (owner decision)
+
+Doctor `db.identity` FAIL: `connected production database refused: the account has privileges outside its FLOW schema`. Cause (verified): MariaDB 12.3.3's installer-default grants to the **PUBLIC** role — all table privileges on `test`.* and `test\_%`.* — apply to **every** account on the server, so every FLOW account (including the production runtime) effectively holds privileges outside its schema. `SHOW GRANTS` (the policy's reading) includes PUBLIC; the provisioning check used `SHOW GRANTS FOR CURRENT_USER()`, which does not. The guard is correct and was not weakened. It blocks every database-facing deployment step (rehearsal/production migration, backup, runtime start).
+
+Impact facts: the only matching database is `test` — empty (`db.opt` only, created at install 2026-08-22, never written). MariaDB cannot subtract a PUBLIC grant per account; the fix is server-wide.
+
+Prepared: `scripts/flow-db-harden-public.ps1` (reuses the verified provisioning library: lock, admin session file validated before use, cleanup on every exit). Checks without administrator that exactly the two known default grants exist and the test databases hold no tables (stops otherwise), then `REVOKE ALL PRIVILEGES ON test.* / test\_%.* FROM PUBLIC` (no database dropped, no account changed), then verifies without administrator that PUBLIC holds nothing and all 9 FLOW accounts' full `SHOW GRANTS` are exactly USAGE + own schema. `-Rollback` re-grants exactly the two defaults. Tested from `C:\Windows\System32` with `flow_prod_app` as stand-in administrator: pre-checks pass (2 known grants, 0 tables), admin session opens, REVOKE denied (no change possible), cleanup complete; verification function flags all 9 accounts today as expected. Not executed for real (shared server change).
+
+Owner options: **A (recommended)** approve and run the hardening once (one administrator entry); **B** approve a narrow, documented guard exception for exactly these two PUBLIC defaults (no administrator; FLOW accounts keep the ability to use `test`/`test_*` databases).
+
+### Next executable actions after the decision
+
+Doctor → rehearsal (`flow-deploy.ps1 -Target rehearsal -Step identity,migrate,control-init,start,verify,stop`, elevated, PM2 guard) → backup + restore drill → production migrate + control-init (EMERGENCY_STOP) → owner bootstrap → passive start + verify → promote/persist → local + public HTTPS health → non-interference.

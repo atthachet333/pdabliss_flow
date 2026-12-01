@@ -37,7 +37,7 @@ function Count-Scratch { if ([IO.Directory]::Exists($script:Scratch)) { return @
 # overwrote parameter `$P` and `$a = $A.acct` overwrote `$A`. No function in the library or the entry
 # script may assign to a variable that has the name of one of its parameters.
 $collisions = @()
-foreach ($file in 'flow-provision-lib.ps1', 'flow-db-provision.ps1') {
+foreach ($file in 'flow-provision-lib.ps1', 'flow-db-provision.ps1', 'flow-db-harden-public.ps1') {
   $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file), [ref]$null, [ref]$null)
   foreach ($fn in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
     $params = @(@($fn.Parameters) + @(if ($fn.Body.ParamBlock) { $fn.Body.ParamBlock.Parameters }) | Where-Object { $_ } | ForEach-Object { $_.Name.VariablePath.UserPath.ToLowerInvariant() })
