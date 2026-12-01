@@ -344,3 +344,23 @@ Rehearsal on candidate `20261201-225022-flow-0d54d5b`: identity, migrate (4 appl
 | M Disabled worker / N–O LINE activation | NOT_STARTED — each requires separate explicit owner approval                                                                                   |
 
 Real LINE messages sent in EP05: **0**. Outbound DISABLED, control EMERGENCY_STOP, worker not registered, webhook unconfigured (503), LINE Login not published, Rich Menu and group delivery untouched.
+
+## Session 3 (continued) — 2026-12-01 23:28–23:35 +07:00 — secure Platform Owner bootstrap
+
+- **Pre-checks (read-only, production):** release `20261201-225022-flow-0d54d5b`; `deployment-state`: production, control EMERGENCY_STOP v2, **0 owners**, 1 user (PENDING). Authentication evidence: production API logged LINE-verified sign-ins `POST /api/auth/line → 200` at 23:27:07 and 23:28:09. `recent-signins`: exactly one account, masked LINE ID **U5e70…8cbf**, PENDING/USER, 23:28:09. Pre-state counts in `shared\evidence\20261201-pre-owner-bootstrap-counts.txt` (1 user, 1 identity, 1 access request, 0 workspaces/members/destinations/deliveries).
+- **Owner confirmation:** the owner confirmed in the approval dialog that U5e70…8cbf matches "Your user ID" in the LINE Developers console. No action was taken before this confirmation.
+- **Bootstrap:** the account id was taken only from the single `recent-signins` row with the confirmed masked ID; `flow-admin bootstrap-owner <uuid> --confirm` → `User U5e70…8cbf: promoted` (refuses whenever an active owner exists; requires a LINE sign-in within 30 minutes).
+- **Verified (read-only, runtime account; `shared\evidence\20261201-post-owner-bootstrap.txt`):** owner ACTIVE/OWNER, authzVersion 3 (earlier sessions invalidated by design); 1 user total (no other account); 1 PERSONAL workspace with 1 membership (owner, ADMIN); 1 PRIVATE_USER destination belonging to the owner; the owner's access request APPROVED; 0 invitations, 0 destination grants, 0 deliveries, 0 appointments; control **EMERGENCY_STOP**; audit `owner.imported` (resource user, actor server console) in addition to `access.requested` and `notification.control.emergency_stop`.
+- **Administration access:** pending the owner reopening FLOW from LINE (new session after the authorization bump); the agent then confirms `/api/v1/me` and `/api/v1/admin/*` → 200 in the API log.
+
+### Remaining controlled activation (each needs separate explicit owner approval; none started)
+
+1. Owner reopens FLOW from LINE and opens Admin (confirms administration access).
+2. LINE Messaging secrets (channel secret, channel access token) entered masked with `scripts\flow-set-secret.ps1` — prerequisite for webhook signature verification and quota read.
+3. Webhook: LINE console webhook URL `https://flow.pdabliss.com/api/line/webhook` + enable (currently 503 by design).
+4. Worker (M): register `flow-worker` with `FLOW_OUTBOUND_MODE=DISABLED` first; the activation gate re-measures time sync.
+5. Canary: owner-approved token `owner-approved:production:<session>`, ≤2 private ACTIVE destinations, cap ≤3 (default 1), window ≤2 h; control changed to RUNNING only from the Owner Console.
+6. LINE Login publication, Rich Menu, group delivery — separate decisions.
+   Optional (shared settings): HSTS on the Cloudflare zone; removal of the inert PM2 daemon 32820 (EP05-PM2-DAEMON.md §3).
+
+Real LINE messages sent in EP05: **0**.
