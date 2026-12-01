@@ -68,23 +68,7 @@ $client = Get-ChildItem "$env:ProgramFiles\MariaDB*\bin\mariadb.exe" -ErrorActio
 if (-not $client) { Stop-Safe 'mariadb.exe was not found.' }
 $provider = New-RealProvider $client.FullName
 
-$openAdmin = {
-  if ($CredentialFromStdin) {
-    # Automated tests only: two lines (user, password) from REDIRECTED standard input - never from
-    # arguments or the environment. Refused when stdin is an interactive console.
-    if (-not [Console]::IsInputRedirected) { Stop-Safe '-CredentialFromStdin requires redirected standard input.' }
-    $user = [Console]::In.ReadLine(); $pwd_ = [Console]::In.ReadLine()
-    try { ProviderReal_OpenAdmin $provider @{ user = $user; password = $pwd_ } } finally { $pwd_ = $null }
-    return
-  }
-  Write-Host '   Only an administrator can set the password of an existing MariaDB account. Input is hidden and never stored.'
-  $u = Read-Host "Admin user [$AdminUser]"
-  $user = if ($u) { $u } else { $AdminUser }
-  $sec = Read-Host -AsSecureString 'Admin password'
-  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
-  try { ProviderReal_OpenAdmin $provider @{ user = $user; password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } }
-  finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr); $sec.Dispose() }
-}
+$openAdmin = { Open-FlowAdminSession $provider $AdminUser -FromStdin:$CredentialFromStdin }
 
 $r = Invoke-FlowProvisionCore $provider $openAdmin -VerifyOnly:$VerifyOnly -RotatePasswords:$RotatePasswords
 if ($VerifyOnly) {

@@ -68,7 +68,8 @@ if ($Section -in 'Real', 'All') {
   Initialize-FlowDir (Split-Path -Parent $base) $true; Initialize-FlowDir $base $true; Initialize-FlowDir $script:Scratch $false
   # Credentials in memory only (no Save-EnvFile in this section).
   $script:Cur.production['DATABASE_URL'] = $realProd['DATABASE_URL']
-  $script:Cur.production['DATABASE_MIGRATE_URL'] = $realProd['DATABASE_MIGRATE_URL']
+  # A credential that is stored but not applied in MariaDB (state-independent): random password.
+  $script:Cur.production['DATABASE_MIGRATE_URL'] = "mysql://flow_prod_migrate:$(New-Secret 24)@127.0.0.1:3306/pdabliss_flow"
   $app = $script:Accounts | Where-Object n -eq 'flow_prod_app'
   $mig = $script:Accounts | Where-Object n -eq 'flow_prod_migrate'
   $P = New-RealProvider $client
@@ -130,6 +131,19 @@ Initialize-FlowProvisionModel '$base' `$env:COMPUTERNAME 3306
   Clear-StaleSecretFiles
   T REAL 'killed run leaves a file; next run start removes it' ($left -eq 1 -and (Count-Scratch) -eq 0) "left=$left after=$(Count-Scratch)"
 
+  # PUBLIC hardening read path (real mariadb.exe, runtime account, read-only). Credentials in memory.
+  $script:Cur.production['DATABASE_URL'] = $realProd['DATABASE_URL']
+  $pg = @(ProviderReal_PublicGrants $P @{})
+  $parsed = @($pg | ForEach-Object { ConvertFrom-PublicGrantLine $_ })
+  $valid = -not @($parsed | Where-Object { try { Assert-PublicGrantStatement $_.statement; $false } catch { $true } }).Count
+  $state = if ($pg.Count -eq 0) { 'already hardened' } else { (($parsed | ForEach-Object db) -join ',') }
+  T REAL 'PUBLIC grants read as runtime account; every line parses to a strictly valid statement' ($pg.Count -eq $parsed.Count -and $valid -and ($pg.Count -eq 0 -or ($pg.Count -eq 2 -and -not @($parsed | Where-Object { $_.privs -ne $script:PublicDefaultPrivs }).Count))) $state
+  $obj = ProviderReal_TestDbObjects $P @{}
+  T REAL 'objects (tables/routines/events) in test databases counted' ($obj -eq 0) "objects=$obj"
+  $eff = Test-FlowAccountEffective $P $app
+  T REAL 'effective grants of flow_prod_app (PUBLIC included) classified' ($(if ($pg.Count) { $eff -eq 'EFFECTIVE: test.*, test\_%.*' } else { $eff -eq 'OK' })) $eff
+  $okQ = $true; for ($i = 1; $i -le 10; $i++) { $okQ = $okQ -and (@(ProviderReal_PublicGrants $P @{}).Count -eq $pg.Count) }
+  T REAL '10 consecutive PUBLIC reads; no temporary file left' ($okQ -and (Count-Scratch) -eq 0)
   # Lock: a second run is refused while the first holds the lock; released on dispose.
   $l1 = Lock-FlowProvision $base
   $err = $null; try { $l2 = Lock-FlowProvision $base; $l2.Dispose() } catch { $err = $_.Exception.Message }
@@ -264,6 +278,113 @@ if ($Section -in 'Sim', 'All') {
   $v = Invoke-SimRun $srv -Verify
   $x = Invoke-SimRun $srv
   T SIM 'extra grant detected as GRANTS drift and re-provisioned' ($v.r.state['flow_prod_app'] -like 'GRANTS:*' -and -not $x.err -and (All-Ok $srv)) $v.r.state['flow_prod_app']
+  # ---------------- PUBLIC hardening (simulated server; real orchestration, evidence, files, ACLs)
+  function ProviderFake_QueryAs($P, $A) {
+    $o = New-OptionFile $A.user $A.password 'account-query'
+    try {
+      Assert-OptionFile $o; Fake-Step $P "QueryAs:$($A.user)"
+      $u = $P.srv.users[$A.user]
+      if (-not $u -or $u.pw -ne $A.password) { return [pscustomobject]@{ code = 1; out = @("ERROR 1045 (28000): Access denied for user '$($A.user)'@'localhost'") } }
+      $lines = @("GRANT USAGE ON *.* TO ``$($A.user)``@``localhost`` IDENTIFIED BY PASSWORD '*0000'", "GRANT $($u.grants) ON ``$($u.db)``.* TO ``$($A.user)``@``localhost``")
+      foreach ($db in @($P.srv.public.Keys)) { $lines += "GRANT $($P.srv.public[$db]) ON ``$db``.* TO PUBLIC" }
+      return [pscustomobject]@{ code = 0; out = $lines }
+    } finally { [void](Remove-SecretFile $o.Path) }
+  }
+  function ProviderFake_PublicGrants($P, $A) { Fake-Step $P 'PublicGrants'; return @(foreach ($db in @($P.srv.public.Keys)) { "GRANT $($P.srv.public[$db]) ON ``$db``.* TO PUBLIC" }) }
+  function ProviderFake_TestDbObjects($P, $A) { Fake-Step $P 'TestDbObjects'; return [int]$P.srv.testObjects }
+  function ProviderFake_PrivilegeRows($P, $A) { Fake-Admin $P 'PrivilegeRows'; return @($P.srv.otherRows) + @(foreach ($db in @($P.srv.public.Keys)) { "S|'PUBLIC'@''|$db|SELECT|NO" }) }
+  function ProviderFake_RevokePublic($P, $A) {
+    Assert-PublicDb $A.db; Fake-Admin $P "RevokePublic:$($A.db)"
+    if (-not $P.srv.public.Contains($A.db)) { throw "ERROR 1141 (42000): There is no such grant defined for user 'PUBLIC' on database '$($A.db)'" }
+    $P.srv.public.Remove($A.db)
+    if ($P.srv.tamperOnRevoke) { $P.srv.otherRows = @($P.srv.otherRows | Select-Object -Skip 1) }
+  }
+  function ProviderFake_GrantPublic($P, $A) {
+    Assert-PublicGrantStatement $A.statement
+    if ($A.statement -notmatch '^GRANT (.+) ON `([^`]+)`\.\* TO PUBLIC$') { throw 'fake: bad statement' }
+    Fake-Admin $P "GrantPublic:$($Matches[2])"; $P.srv.public[$Matches[2]] = $Matches[1]
+  }
+  $defaultPublic = { $d = [ordered]@{}; $d['test'] = $script:PublicDefaultPrivs; $d['test\_%'] = $script:PublicDefaultPrivs; $d }
+  $evidence = Join-Path $simRoot 'public-original.json'
+  function New-HardenServer { $s = New-FakeServer; [void](Invoke-SimRun $s); $s.public = & $defaultPublic; $s.testObjects = 0; $s.otherRows = @("U|'flow_prod_app'@'localhost'|USAGE|NO", "S|'s2apayroll'@'%'|s2apayroll|SELECT|NO", "R|someone|localhost|role1|N"); $s.tamperOnRevoke = $false; return $s }
+  function Invoke-HardenRun($Server, [string]$FailAt = '', [switch]$Rollback, [switch]$NoCleanup, [string]$AdminPw = 'right') {
+    $script:SecretFiles = [ordered]@{}
+    Initialize-FlowProvisionModel (Join-Path $simRoot '.pdabliss\flow') 'SIMHOST' 3306
+    $P = New-FakeProvider $Server $FailAt
+    $opened = @{ n = 0 }
+    $open = { $opened.n++; ProviderFake_OpenAdmin $P @{ user = 'root'; password = $AdminPw } }
+    $err = $null; $r = $null
+    try { $r = Invoke-FlowPublicHardeningCore $P $open $evidence -Rollback:$Rollback 6>$null } catch { $err = "$($_.Exception.Message)"; if (-not $NoCleanup) { Clear-AllSecretFiles } }
+    return [pscustomobject]@{ r = $r; err = $err; P = $P; adminOpened = $opened.n; scratch = (Count-Scratch) }
+  }
+  function Public-Dbs($Server) { return (@($Server.public.Keys) | Sort-Object) -join ',' }
+  function Ops($x, [string]$Like) { return @($x.P.ops | Where-Object { $_ -like $Like }) }
+  function Reset-Harden { Reset-Sim; if ([IO.File]::Exists($evidence)) { [IO.File]::Delete($evidence) }; return New-HardenServer }
+
+  # H1 first run: evidence written, both revoked, other rows unchanged, accounts exact, nothing left
+  $srv = Reset-Harden
+  $x = Invoke-HardenRun $srv
+  $ev = Get-Content -Raw $evidence | ConvertFrom-Json
+  T SIM 'harden: both default PUBLIC grants revoked; FLOW accounts exact; admin once; no files left' (-not $x.err -and (Public-Dbs $srv) -eq '' -and $x.adminOpened -eq 1 -and (Ops $x 'RevokePublic*').Count -eq 2 -and $x.scratch -eq 0 -and $x.r.action -eq 'revoked') "$($x.err)"
+  T SIM 'harden: exact original grants recorded once (2 statements, strict form)' (@($ev.grants).Count -eq 2 -and -not @($ev.grants | Where-Object { $_.statement -cnotmatch '^GRANT [A-Z ,]+ ON `(test|test\\_%)`\.\* TO PUBLIC$' }).Count)
+  # H2 idempotent
+  $x = Invoke-HardenRun $srv
+  T SIM 'harden: second run is a no-op without administrator' (-not $x.err -and $x.adminOpened -eq 0 -and $x.r.action -eq 'none')
+  # H3 rollback restores exactly the recorded originals; H4 rollback again is a no-op
+  $x = Invoke-HardenRun $srv -Rollback
+  T SIM 'rollback: restores exactly the 2 recorded grants' (-not $x.err -and (Public-Dbs $srv) -eq 'test,test\_%' -and -not @($srv.public.Values | Where-Object { $_ -ne $script:PublicDefaultPrivs }).Count -and (Ops $x 'GrantPublic*').Count -eq 2) "$($x.err)"
+  $x = Invoke-HardenRun $srv -Rollback
+  T SIM 'rollback: nothing to restore -> no administrator' (-not $x.err -and $x.adminOpened -eq 0)
+  # H5 failure injection at every step, cleaned-up and killed, then resume
+  $bad = @(); $cases = 0
+  foreach ($fp in 'RevokePublic:test#1', 'RevokePublic:test\_%#1', 'PrivilegeRows#2', 'PublicGrants#3', 'QueryAs:flow_reh_backup#1', 'ServerInfo#1', 'PrivilegeRows#1') {
+    foreach ($kill in $false, $true) {
+      $cases++; $srv = Reset-Harden
+      $x1 = Invoke-HardenRun $srv -FailAt $fp -NoCleanup:$kill
+      $evFirst = Get-Content -Raw $evidence
+      $x2 = Invoke-HardenRun $srv
+      $ok = $x1.err -and -not $x2.err -and (Public-Dbs $srv) -eq '' -and $x2.scratch -eq 0 -and (Get-Content -Raw $evidence) -eq $evFirst -and ($kill -or $x1.scratch -eq 0)
+      $revokesTotal = (Ops $x1 'RevokePublic*').Count + (Ops $x2 'RevokePublic*').Count
+      $ok = $ok -and $revokesTotal -le 3  # a failure AT a revoke counts the attempt; never a second revoke of a removed grant
+      if (-not $ok) { $bad += "$fp kill=$kill err1=$($x1.err) err2=$($x2.err) public=$(Public-Dbs $srv) left=$($x1.scratch)" }
+    }
+  }
+  T SIM "harden: $cases failure-injection cases (before/after first revoke, after both, verification, cleaned-up/killed) resume to hardened, evidence unchanged, no leftovers" (-not $bad.Count) ($bad -join ' || ')
+  # H6 partial state then rollback restores only the missing one; interrupted rollback resumes
+  $srv = Reset-Harden
+  [void](Invoke-HardenRun $srv -FailAt 'RevokePublic:test\_%#1')
+  $x = Invoke-HardenRun $srv -Rollback
+  T SIM 'rollback after a partial revoke restores only the missing grant' (-not $x.err -and (Ops $x 'GrantPublic*').Count -eq 1 -and (Public-Dbs $srv) -eq 'test,test\_%') "$($x.err)"
+  [void](Invoke-HardenRun $srv)
+  $x1 = Invoke-HardenRun $srv -Rollback -FailAt 'GrantPublic:test\_%#1'
+  $x2 = Invoke-HardenRun $srv -Rollback
+  T SIM 'interrupted rollback resumes to exactly the originals' ($x1.err -and -not $x2.err -and (Public-Dbs $srv) -eq 'test,test\_%' -and $x2.scratch -eq 0) "$($x1.err) / $($x2.err)"
+  # H7 refusals without change
+  $srv = Reset-Harden; $srv.public['other_db'] = 'SELECT'
+  $x = Invoke-HardenRun $srv
+  T SIM 'unknown PUBLIC grant: stop before admin, nothing changed' ($x.err -match 'STOP-SAFE' -and $x.adminOpened -eq 0 -and (Public-Dbs $srv) -eq 'other_db,test,test\_%')
+  $srv = Reset-Harden; $srv.public['test'] = 'SELECT, INSERT'
+  $x = Invoke-HardenRun $srv
+  T SIM 'non-default privileges on test: stop, nothing changed' ($x.err -match 'STOP-SAFE' -and $x.adminOpened -eq 0)
+  $srv = Reset-Harden; $srv.testObjects = 2
+  $x = Invoke-HardenRun $srv
+  T SIM 'objects in test databases: stop, nothing changed' ($x.err -match 'STOP-SAFE' -and $x.adminOpened -eq 0 -and (Public-Dbs $srv) -eq 'test,test\_%')
+  $srv = Reset-Harden
+  $x = Invoke-HardenRun $srv -AdminPw 'wrong'
+  T SIM 'wrong admin password: nothing changed, no files; evidence kept for the retry' ($x.err -match '1045' -and (Public-Dbs $srv) -eq 'test,test\_%' -and $x.scratch -eq 0 -and [IO.File]::Exists($evidence))
+  $srv = Reset-Harden; $srv.tamperOnRevoke = $true
+  $x = Invoke-HardenRun $srv
+  T SIM 'unrelated privilege row changed during the run: detected and reported' ($x.err -match 'unexpected privilege change' -and $x.scratch -eq 0) "$($x.err)"
+  $srv = Reset-Harden
+  $x = Invoke-HardenRun $srv -Rollback
+  T SIM 'rollback without recorded evidence: refused' ($x.err -match 'STOP-SAFE' -and $x.adminOpened -eq 0)
+  $srv = Reset-Harden; [void](Invoke-HardenRun $srv); $srv.public['test'] = 'SELECT'
+  $x = Invoke-HardenRun $srv -Rollback
+  T SIM 'rollback refused when PUBLIC differs from the recorded originals' ($x.err -match 'STOP-SAFE' -and $x.adminOpened -eq 0)
+  $e1 = $null; try { Assert-PublicGrantStatement 'GRANT ALL PRIVILEGES ON *.* TO PUBLIC' } catch { $e1 = $_.Exception.Message }
+  $e2 = $null; try { Assert-PublicGrantStatement 'GRANT SELECT ON `test`.* TO PUBLIC; DROP DATABASE s2apayroll' } catch { $e2 = $_.Exception.Message }
+  $e3 = $null; try { Assert-PublicDb 's2apayroll' } catch { $e3 = $_.Exception.Message }
+  T SIM 'statement validators refuse global, injected and foreign-database statements' ($e1 -and $e2 -and $e3)
   # S9 ACL tampering: inherited ACL on a file and a folder is restricted again, never widened
   $f = $script:Files.production.path
   $acl = [IO.File]::GetAccessControl($f); $acl.SetAccessRuleProtection($false, $true); [IO.File]::SetAccessControl($f, $acl)

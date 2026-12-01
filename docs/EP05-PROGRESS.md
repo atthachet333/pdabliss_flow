@@ -265,3 +265,38 @@ Owner options: **A (recommended)** approve and run the hardening once (one admin
 ### Next executable actions after the decision
 
 Doctor → rehearsal (`flow-deploy.ps1 -Target rehearsal -Step identity,migrate,control-init,start,verify,stop`, elevated, PM2 guard) → backup + restore drill → production migrate + control-init (EMERGENCY_STOP) → owner bootstrap → passive start + verify → promote/persist → local + public HTTPS health → non-interference.
+
+## Session 3 (continued) — 2026-12-01 21:55–22:20 +07:00 — Option A (PUBLIC hardening): impact assessment and verified tooling
+
+Owner decision: **Option A** (remove the two installer-default PUBLIC grants; strict guard unchanged; Option B not implemented).
+
+### Shared-server impact assessment (read-only)
+
+- PUBLIC holds exactly two grants: all 18 table privileges on `test`.* and on `test\_%`.* (installer defaults). Captured write-once in `shared\evidence\mariadb-public-grants-original.json` (22:13).
+- Schemas on the server: `pdabliss_flow*` (5), `s2apayroll`, `s2a_erp_main`, `s2a_erp_test`, `s2a_erp_restore_test`, `s2_nas`, `test`, system schemas. Only **`test`** matches (`test\_%` requires the prefix `test_`; `pdabliss_flow_test`, `s2a_erp_test`, `s2a_erp_restore_test` do not match). `test`: 0 tables, 0 routines, 0 events, only `db.opt` since install (2026-08-22).
+- Application configuration: production MariaDB apps use `s2_nas` (s2-nas-backend), `s2apayroll` (s2apayroll-backend), `s2a_erp_main` (S2A ERP); ERP test config uses `s2a_erp_test` (not matched). Payroll's `mysql://test:test@localhost:3306/test` strings are placeholders in unit tests that mock Prisma ("nothing connects anywhere").
+- Deployment/backup scripts: payroll dumps name `s2apayroll` explicitly and refuse `--all-databases`; `DatabaseDumpTool.ps1` only locates `mysqldump`; no scheduled task dumps MariaDB or uses `test`.
+- Current MariaDB clients (:3306): s2-nas-backend, s2apayroll-backend.
+- **Baseline** (22:00): `shared\evidence\20261201-220034-baseline-pre-public-hardening.json` (23 PM2 apps, 22 online; MariaDB apps online, 0 restarts; 4 services; 21 public hostnames) and DB-backed health (`…-mariadb-app-health-pre-hardening.json`): payroll `/api/health` database=connected, ERP `/api/health` db=up, NAS `/api/health` database=connected.
+- Result: **no dependency on the two PUBLIC grants found.**
+
+### Hardening tooling (rebuilt on the verified library)
+
+- `Invoke-FlowPublicHardeningCore` in `flow-provision-lib.ps1`; `flow-db-harden-public.ps1` is a thin entry (lock, trap, log). One shared admin prompt `Open-FlowAdminSession` now serves both owner scripts (no second credential implementation).
+- Reads (PUBLIC grants, objects, effective grants) run as the FLOW runtime account; admin session only when a grant is present. Original grants recorded once and the only rollback source; statements validated by a strict pattern (`GRANT … ON test|test\_% .* TO PUBLIC`); revokes only grants still present, one at a time (resumable); all privilege rows of the server captured before and after inside the admin session and compared as sets: only PUBLIC rows on the two default databases may disappear; final check: PUBLIC empty and all 9 FLOW accounts' effective `SHOW GRANTS` = USAGE + own schema.
+
+### Test evidence (final code)
+
+| Kind                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | Result               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
+| STATIC (incl. collision check over all 3 scripts)                                                                                                                                                                                                                                                                                                                                                                                                                               | 3/3                  |
+| REAL (`mariadb.exe`, read-only, runtime account): previous 15 + PUBLIC read/parse/validate, object count, effective-grant classification, 10 consecutive reads                                                                                                                                                                                                                                                                                                                  | 22/22                |
+| SIM: provisioning 15 + hardening 16 (first run, idempotent re-run, exact rollback, no-op rollback, **14 failure-injection cases** before/after the first revoke, after both, verification, after admin login × cleaned-up/killed → resume; partial-revoke rollback; interrupted rollback; unknown/non-default grants, objects present, wrong admin password, unrelated privilege change detected, rollback without evidence, rollback with differing state, validator refusals) | 34/34 (incl. static) |
+| Matrix: elevated from System32 / profile / D:, non-elevated from System32 / profile                                                                                                                                                                                                                                                                                                                                                                                             | 53/53 each           |
+| Real entry script from System32, stand-in admin: pre-checks, evidence capture, admin session, then admin-only inventory denied → stop before any REVOKE, PUBLIC unchanged (2), no files, lock released                                                                                                                                                                                                                                                                          | as expected          |
+
+**Not executable without the administrator:** the admin-session privilege inventory, `REVOKE … FROM PUBLIC`, and the rollback `GRANT`. Their orchestration, failure handling and verification are covered by SIM; the non-admin read and verification paths by REAL.
+
+### Next checkpoint
+
+Owner runs `flow-db-harden-public.ps1` once (one masked admin login). Agent then verifies PUBLIC, the 9 accounts, unrelated grants (fingerprint in the log), MariaDB app health vs. baseline, the doctor's strict guard, and continues EP05.

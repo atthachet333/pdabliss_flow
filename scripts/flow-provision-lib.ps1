@@ -365,3 +365,159 @@ function Invoke-FlowProvisionCore($P, [scriptblock]$OpenAdmin, [switch]$VerifyOn
   Write-Host "   all $($script:Accounts.Count) FLOW accounts authenticate with exactly their intended grants; files protected."
   return [pscustomobject]@{ mode = 'provision'; state = $state; needs = @($needs | ForEach-Object { $_.n }); fileProblems = @(); adminUsed = $true }
 }
+
+# ---------------------------------------------------------------- administrator prompt (shared by every owner-run script)
+# Masked console prompt; -FromStdin (automated tests only) reads two lines from REDIRECTED stdin.
+function Open-FlowAdminSession($P, [string]$DefaultUser = 'root', [switch]$FromStdin) {
+  if ($FromStdin) {
+    if (-not [Console]::IsInputRedirected) { Stop-Safe '-CredentialFromStdin requires redirected standard input.' }
+    $user = [Console]::In.ReadLine(); $secret = [Console]::In.ReadLine()
+    try { Invoke-Provider $P 'OpenAdmin' @{ user = $user; password = $secret } | Out-Null } finally { $secret = $null }
+    return
+  }
+  Write-Host '   MariaDB administrator login. Input is hidden and never stored.'
+  $typed = Read-Host "Admin user [$DefaultUser]"
+  $user = if ($typed) { $typed } else { $DefaultUser }
+  $sec = Read-Host -AsSecureString 'Admin password'
+  $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
+  try { Invoke-Provider $P 'OpenAdmin' @{ user = $user; password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } | Out-Null }
+  finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr); $sec.Dispose() }
+}
+
+# ---------------------------------------------------------------- PUBLIC role hardening (EP05)
+# MariaDB 12 installer defaults: all table privileges on `test`.* and `test\_%`.* granted to PUBLIC.
+$script:PublicDefaultPrivs = 'SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, CREATE VIEW, SHOW VIEW, CREATE ROUTINE, EVENT, TRIGGER, DELETE HISTORY, SHOW CREATE ROUTINE'
+$script:PublicDefaultDbs = @('test', 'test\_%')
+# A PUBLIC grant line (canonical, single backslashes) -> @{ db; privs; statement }; $null if not a PUBLIC schema grant.
+function ConvertFrom-PublicGrantLine([string]$Line) {
+  if ($Line -notmatch '^GRANT\s+([A-Z ,]+?)\s+ON\s+`([^`]+)`\.\*\s+TO\s+PUBLIC\s*;?$') { return $null }
+  return @{ db = $Matches[2]; privs = $Matches[1]; statement = "GRANT $($Matches[1]) ON ``$($Matches[2])``.* TO PUBLIC" }
+}
+# Only statements of exactly this shape may ever be executed by a rollback.
+function Assert-PublicGrantStatement([string]$Statement) {
+  if ($Statement -cnotmatch '^GRANT [A-Z ,]+ ON `(test|test\\_%)`\.\* TO PUBLIC$') { throw "refusing to execute an unexpected PUBLIC statement: $(Hide $Statement)" }
+}
+function Assert-PublicDb([string]$Db) { if ($script:PublicDefaultDbs -cnotcontains $Db) { throw "refusing to revoke PUBLIC on an unexpected database: $Db" } }
+
+# Account check from the account's FULL SHOW GRANTS (PUBLIC included) - same reading as policy.ts.
+function Test-FlowAccountEffective($P, $Acct) {
+  $url = $script:Cur[$Acct.f][$Acct.k]; $cred = if ($url) { Get-UrlPassword $url } else { $null }
+  if (-not $cred) { return 'MISSING' }
+  $r = Invoke-Provider $P 'QueryAs' @{ user = $cred[0]; password = $cred[1]; sql = 'SHOW GRANTS;' }
+  $cred = $null
+  if ($r.code -ne 0) { return "LOGIN $(Get-SqlError $r.out $r.code)" }
+  $map = ConvertTo-GrantMap @($r.out | ForEach-Object { $_ -replace '\\\\', '\' }) # --batch doubles backslashes
+  $own = @($Acct.g -split ',' | ForEach-Object { $_.Trim().ToUpperInvariant() } | Sort-Object -Unique) -join ','
+  $extra = @($map.Keys | Where-Object { $_ -notin '*.*', "$($Acct.db).*" })
+  if ($map['*.*'] -ne 'USAGE' -or $map["$($Acct.db).*"] -ne $own -or $extra.Count) { return "EFFECTIVE: $((@($extra) | Sort-Object) -join ', ')" }
+  return 'OK'
+}
+
+# Real provider ops for the hardening (read ops run as the FLOW runtime account, never as admin).
+function ProviderReal_QueryAs($P, $A) {
+  $o = New-OptionFile $A.user $A.password 'account-query'
+  try { return Invoke-FlowSql $P.client $o $A.sql -AllowFail } finally { [void](Remove-SecretFile $o.Path) }
+}
+function Get-RuntimeReaderCred { $acct = $script:Accounts | Where-Object n -eq 'flow_prod_app'; $c = Get-UrlPassword $script:Cur[$acct.f][$acct.k]; if (-not $c) { throw 'the FLOW runtime credential is missing (flow-db-provision.ps1 -VerifyOnly)' }; return $c }
+function ProviderReal_PublicGrants($P, $A) {
+  $c = Get-RuntimeReaderCred
+  $r = ProviderReal_QueryAs $P @{ user = $c[0]; password = $c[1]; sql = 'SHOW GRANTS FOR PUBLIC;' }; $c = $null
+  if ($r.code -ne 0) { throw "could not read PUBLIC grants: $(Get-SqlError $r.out $r.code)" }
+  # --batch output doubles backslashes; return canonical lines.
+  return @($r.out | Where-Object { $_ -match '^GRANT\s' } | ForEach-Object { $_ -replace '\\\\', '\' })
+}
+function ProviderReal_TestDbObjects($P, $A) {
+  $c = Get-RuntimeReaderCred
+  $sql = "SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='test' OR TABLE_SCHEMA LIKE 'test\_%') + (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA='test' OR ROUTINE_SCHEMA LIKE 'test\_%') + (SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA='test' OR EVENT_SCHEMA LIKE 'test\_%');"
+  $r = ProviderReal_QueryAs $P @{ user = $c[0]; password = $c[1]; sql = $sql }; $c = $null
+  if ($r.code -ne 0) { throw "could not count objects in the test databases: $(Get-SqlError $r.out $r.code)" }
+  return [int](($r.out) -join '')
+}
+# Every privilege row on the server (information_schema + roles_mapping: grantee and privilege,
+# never password hashes). Compared as SETS before and after the revoke.
+function ProviderReal_PrivilegeRows($P, $A) {
+  $sql = "SELECT CONCAT('U|',GRANTEE,'|',PRIVILEGE_TYPE,'|',IS_GRANTABLE) FROM information_schema.USER_PRIVILEGES UNION ALL SELECT CONCAT('S|',GRANTEE,'|',TABLE_SCHEMA,'|',PRIVILEGE_TYPE,'|',IS_GRANTABLE) FROM information_schema.SCHEMA_PRIVILEGES UNION ALL SELECT CONCAT('T|',GRANTEE,'|',TABLE_SCHEMA,'|',TABLE_NAME,'|',PRIVILEGE_TYPE,'|',IS_GRANTABLE) FROM information_schema.TABLE_PRIVILEGES UNION ALL SELECT CONCAT('C|',GRANTEE,'|',TABLE_SCHEMA,'|',TABLE_NAME,'|',COLUMN_NAME,'|',PRIVILEGE_TYPE,'|',IS_GRANTABLE) FROM information_schema.COLUMN_PRIVILEGES UNION ALL SELECT CONCAT('R|',User,'|',Host,'|',Role,'|',Admin_option) FROM mysql.roles_mapping;"
+  return @(ProviderReal_Admin $P @{ sql = $sql } | ForEach-Object { $_ -replace '\\\\', '\' })
+}
+function Get-PrivilegeFingerprint([string[]]$Rows) {
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $hex = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((@($Rows | Sort-Object -CaseSensitive) -join "`n")))) -replace '-', '').ToLowerInvariant()
+  return @{ rows = @($Rows).Count; sha256 = $hex }
+}
+# Allowed differences: rows REMOVED that are PUBLIC grants on the two default databases (whatever
+# the grantee formatting). Anything added, or any other row removed, is an unintended change.
+function Compare-PrivilegeRows([string[]]$Before, [string[]]$After) {
+  $b = New-Object 'Collections.Generic.HashSet[string]' ([string[]]@($Before)), ([StringComparer]::Ordinal)
+  $f = New-Object 'Collections.Generic.HashSet[string]' ([string[]]@($After)), ([StringComparer]::Ordinal)
+  $added = @($After | Where-Object { -not $b.Contains($_) })
+  $removed = @($Before | Where-Object { -not $f.Contains($_) })
+  $allowed = @($removed | Where-Object { $_ -match '^S\|[^|]*PUBLIC[^|]*\|(test|test\\_%)\|' })
+  $unexpected = @($removed | Where-Object { $_ -notmatch '^S\|[^|]*PUBLIC[^|]*\|(test|test\\_%)\|' })
+  return @{ added = $added; removedPublic = $allowed; removedOther = $unexpected; ok = (-not $added.Count -and -not $unexpected.Count) }
+}
+function ProviderReal_RevokePublic($P, $A) { Assert-PublicDb $A.db; [void](ProviderReal_Admin $P @{ sql = "REVOKE ALL PRIVILEGES ON ``$($A.db)``.* FROM PUBLIC;" }) }
+function ProviderReal_GrantPublic($P, $A) { Assert-PublicGrantStatement $A.statement; [void](ProviderReal_Admin $P @{ sql = "$($A.statement);" }) }
+
+# Orchestration. Evidence of the ORIGINAL grants is written once (never overwritten) and is the only
+# source for a rollback. Revokes only what is present (resumable after a partial run).
+function Invoke-FlowPublicHardeningCore($P, [scriptblock]$OpenAdmin, [string]$EvidencePath, [switch]$Rollback) {
+  Step 'Reading PUBLIC grants (as the FLOW runtime account, no administrator)'
+  $now = @(Invoke-Provider $P 'PublicGrants' | ForEach-Object { ConvertFrom-PublicGrantLine $_ })
+  $rawCount = @(Invoke-Provider $P 'PublicGrants').Count
+  if ($now.Count -ne $rawCount) { Stop-Safe 'PUBLIC holds grants that are not schema grants of the expected form. Not touching them.' }
+  Write-Host "   PUBLIC grants now: $(if ($now.Count) { ($now | ForEach-Object db) -join ', ' } else { 'none' })"
+  Log "PUBLIC now: $(($now | ForEach-Object db) -join ',')"
+  if (-not [IO.File]::Exists($EvidencePath)) {
+    if ($Rollback) { Stop-Safe "no evidence of the original PUBLIC grants ($EvidencePath); rollback is not possible." }
+    foreach ($g in $now) { if ($script:PublicDefaultDbs -cnotcontains $g.db -or $g.privs -ne $script:PublicDefaultPrivs) { Stop-Safe "PUBLIC grant on '$($g.db)' is not the known installer default. Not touching it." } }
+    if (-not $now.Count) { Write-Host '   nothing to capture: PUBLIC holds no grants.' }
+    $ev = [ordered]@{ capturedAt = (Get-Date).ToString('o'); server = $script:Computer; grants = @($now | ForEach-Object { [ordered]@{ db = $_.db; statement = $_.statement } }) }
+    [IO.File]::WriteAllText($EvidencePath, ($ev | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding($false)))
+    Log "EVIDENCE written $EvidencePath grants=$($now.Count)"
+  }
+  $orig = @((Get-Content -Raw -LiteralPath $EvidencePath | ConvertFrom-Json).grants)
+  foreach ($g in $orig) { Assert-PublicGrantStatement $g.statement }
+  $foreign = @($now | Where-Object { $db = $_.db; $st = $_.statement; -not ($orig | Where-Object { $_.db -ceq $db -and $_.statement -ceq $st }) })
+  if ($foreign.Count) { Stop-Safe "PUBLIC holds grants that differ from the recorded originals ($(($foreign | ForEach-Object db) -join ', ')). Not touching them." }
+
+  if ($Rollback) {
+    $missing = @($orig | Where-Object { $db = $_.db; -not ($now | Where-Object { $_.db -ceq $db }) })
+    if (-not $missing.Count) { Write-Host '   nothing to restore: all recorded grants are present.'; Log 'ROLLBACK nothing to restore'; return [pscustomobject]@{ action = 'none'; adminUsed = $false } }
+    & $OpenAdmin
+    try { foreach ($m in $missing) { Invoke-Provider $P 'GrantPublic' @{ statement = $m.statement } | Out-Null; Log "GRANTED PUBLIC $($m.db)" } }
+    finally { Invoke-Provider $P 'CloseAdmin' | Out-Null }
+    $after = @(Invoke-Provider $P 'PublicGrants' | ForEach-Object { ConvertFrom-PublicGrantLine $_ })
+    $same = ($after.Count -eq $orig.Count) -and -not @($orig | Where-Object { $db = $_.db; $st = $_.statement; -not ($after | Where-Object { $_.db -ceq $db -and $_.statement -ceq $st }) }).Count
+    if (-not $same) { throw 'after rollback, PUBLIC grants do not equal the recorded originals' }
+    Write-Host "   restored exactly the $($orig.Count) recorded PUBLIC grant(s)."
+    return [pscustomobject]@{ action = 'rollback'; restored = @($missing | ForEach-Object db); adminUsed = $true }
+  }
+
+  $admin = $false; $fpBefore = $null; $fpAfter = $null
+  if ($now.Count) {
+    $objects = Invoke-Provider $P 'TestDbObjects'
+    Write-Host "   tables/routines/events in test databases: $objects"
+    if ($objects -gt 0) { Stop-Safe "the test databases contain $objects object(s); something may use them. Not touching PUBLIC grants." }
+    & $OpenAdmin; $admin = $true
+    try {
+      $si = Invoke-Provider $P 'ServerInfo'
+      if ($si.host -ine $script:Computer) { Stop-Safe "the database server host ($($si.host)) is not this computer." }
+      $rowsBefore = @(Invoke-Provider $P 'PrivilegeRows'); $fpBefore = Get-PrivilegeFingerprint $rowsBefore
+      Log "PRIVILEGES before rows=$($fpBefore.rows) sha256=$($fpBefore.sha256)"
+      foreach ($g in $now) { Invoke-Provider $P 'RevokePublic' @{ db = $g.db } | Out-Null; Log "REVOKED PUBLIC $($g.db)"; Write-Host "   revoked PUBLIC on $($g.db)" }
+      $rowsAfter = @(Invoke-Provider $P 'PrivilegeRows'); $fpAfter = Get-PrivilegeFingerprint $rowsAfter
+      $cmp = Compare-PrivilegeRows $rowsBefore $rowsAfter
+      Log "PRIVILEGES after rows=$($fpAfter.rows) sha256=$($fpAfter.sha256) removedPublic=$($cmp.removedPublic.Count) removedOther=$($cmp.removedOther.Count) added=$($cmp.added.Count)"
+      if (-not $cmp.ok) { throw "unexpected privilege change: added=[$((@($cmp.added) | ForEach-Object { Hide $_ }) -join '; ')] removed=[$((@($cmp.removedOther) | ForEach-Object { Hide $_ }) -join '; ')]" }
+      Write-Host "   every other privilege row unchanged ($($fpAfter.rows) rows; removed only $($cmp.removedPublic.Count) PUBLIC row(s) on the default test databases)."
+    } finally { Invoke-Provider $P 'CloseAdmin' | Out-Null }
+  } else { Write-Host '   PUBLIC holds no grants (already hardened).' }
+
+  Step 'Verifying without administrator'
+  $left = @(Invoke-Provider $P 'PublicGrants')
+  if ($left.Count) { throw "PUBLIC still holds $($left.Count) grant(s)" }
+  $bad = @(foreach ($a in $script:Accounts) { $s = Test-FlowAccountEffective $P $a; if ($s -ne 'OK') { "$($a.n): $s" } })
+  if ($bad.Count) { throw "FLOW accounts are not exactly scoped: $($bad -join '; ')" }
+  Write-Host '   PUBLIC holds no grants; all 9 FLOW accounts: effective privileges = USAGE + own schema only.'
+  return [pscustomobject]@{ action = $(if ($admin) { 'revoked' } else { 'none' }); revoked = @($now | ForEach-Object db); adminUsed = $admin; fingerprintBefore = $fpBefore; fingerprintAfter = $fpAfter }
+}
