@@ -300,3 +300,47 @@ Owner decision: **Option A** (remove the two installer-default PUBLIC grants; st
 ### Next checkpoint
 
 Owner runs `flow-db-harden-public.ps1` once (one masked admin login). Agent then verifies PUBLIC, the 9 accounts, unrelated grants (fingerprint in the log), MariaDB app health vs. baseline, the doctor's strict guard, and continues EP05.
+
+## Session 3 (continued) — 2026-12-01 22:41–23:00 +07:00 — PUBLIC hardening verified; rehearsal, backups, passive production deployment
+
+### PUBLIC hardening (owner run 22:41, `logs\harden-public-20261201-224128.log`) — independently verified
+
+633 privilege rows before, 597 after: removed only the 36 PUBLIC rows on `test` / `test\_%`, 0 other rows removed, 0 added. Independent (non-admin) checks: PUBLIC holds 0 grants; all 9 FLOW accounts exact by own and by effective grants; 0 objects in test databases; no temporary files. Shared health vs. `baseline-pre-public-hardening`: non-interference PASS (23 PM2 apps, services, ports, 21 hostnames unchanged); payroll `database=connected`, ERP `db=up`, NAS `database=connected` — identical. Strict FLOW guard: doctor `db.identity` **PASS** (no guard change).
+
+### Rehearsal (`pdabliss_flow_rehearsal`, 36768/36769, not routed) — three real defects found and fixed
+
+1. **Gateway never bound under PM2**: `gateway.js` starts only when `argv[1]` is itself; PM2 fork mode loads scripts through `ProcessContainerFork.js`. Fix: `apps/api/src/gateway-main.ts` (always starts) used by the ecosystem; regression test loads it from another module (proven: old entry never listens, new entry listens).
+2. **Session token leaked into FLOW process env**: PM2 7.0.4 ignores a boolean `filter_env` (`Common.js:182` tests `filter_env.length`) and copied the caller's whole environment (incl. `CLAUDE_CODE_MESSAGING_TOKEN`). Fix: the pm2 CLI runs with a cleared, allow-listed environment (`Invoke-FlowPm2Cli`); verify/doctor fail on any secret-like or non-allow-listed env key (allowed launch-chain keys: `PROMPT`, `PWD`, process name).
+3. **Control row seeded RUNNING by the committed EP03 migration** (`control-init` never changes an existing row): the deploy step now applies the audited, never-resuming `emergency-stop`. Also `-Step a,b,c` now works under `powershell -File`.
+
+Gates after the code change: lint, typecheck, Prettier, **377 unit tests** (376 + regression). Commits `0d54d5b`, `8e7056a` (pushed).
+
+Rehearsal on candidate `20261201-225022-flow-0d54d5b`: identity, migrate (4 applied earlier; no-op), control EMERGENCY_STOP, start, **verify 31/31**, stopped and removed (no FLOW rehearsal process left).
+
+### Backups
+
+- Rehearsal: encrypted backup → verify (checksum + GCM) → **isolated restore drill** into `pdabliss_flow_restore`: 26 tables, row counts match, 4 migrations, 33 FKs, FK checks on, restored control EMERGENCY_STOP, 0 undispatched deliveries.
+- Production: first manual backup verified before any process started; task **`PDA BLISS FLOW Backup`** registered (SYSTEM, daily 03:15) and run once as SYSTEM: backup + verify OK (proves SYSTEM access to configuration and key). Doctor `backup.latest` HEALTHY (2 copies), `backup.schedule` Ready.
+- Note: `backup.key` is created without its own protected ACL; it inherits from the protected configuration folder (effective: `This PC` + SYSTEM only).
+
+### Passive production deployment — VERIFIED
+
+- Candidate **`20261201-225022-flow-0d54d5b`** (pushed commit; npm 11.21.3; all scans PASS; web/worker/shared artifacts byte-identical to earlier candidates, api changed only by `gateway-main`).
+- Pre-production baseline `20261201-225330-baseline-pre-production-deploy.json`.
+- Production: identity PASS; **migrations: 4 applied** (26 tables, 33 FKs); control **EMERGENCY_STOP** (audited, seconds after the migration seed, no FLOW process existed); `flow-api` + `flow-gateway` started under daemon 2228 via the PM2 guard; **verify 32/32 PASS** (release identity, env hygiene, loopback-only 6768/6769, served artifact = release, SPA routes, boundaries, webhook 503, control EMERGENCY_STOP, worker not registered); **promoted** (`CURRENT_RELEASE.txt`, `deploys.log`); **persisted** (`pm2 save` only after the dump diff check; previous dump backed up as `dump.pm2.flow-ep05-20261201-225427.bak`; 23 unrelated apps unchanged by name/status/script/cwd; FLOW entries contain no secret-like or session keys; worker not persisted).
+- **Public HTTPS** via Cloudflare (`flow.pdabliss.com` → `127.0.0.1:6769`, route unchanged): 14/14 (health 200 `ok`, SPA 200, API 401, webhook 503, dev/source/manifest 404, CSP/X-Frame/nosniff/Referrer headers). Recommendation (shared Cloudflare zone setting, not changed): HSTS header is not present.
+- **Final doctor: 28 PASS, 0 FAIL/BLOCKED.** **Final non-interference: PASS** (vs. pre-production baseline); payroll/ERP/NAS DB health identical. PM2: daemons 2228 + orphan 32820 untouched, `pm2.pid` unchanged, 25 apps (24 online; `pos-app` stopped pre-existing).
+
+### Phase status
+
+| Phase                                   | Status                                                                                                                                         |
+| --------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| E–F DB provision + migrate              | **PASS** (provisioned 21:06; PUBLIC hardened 22:41; production migrated 22:53)                                                                 |
+| G PM2 passive                           | **PASS** (verify 32/32, promoted, persisted)                                                                                                   |
+| H Cloudflare                            | **PASS** (route verified, public HTTPS 14/14)                                                                                                  |
+| I–K Security / backup / monitoring      | **PASS** (guard strict; nightly encrypted backup + restore drill; doctor)                                                                      |
+| L Passive acceptance                    | **PASS** except owner bootstrap (below)                                                                                                        |
+| Owner bootstrap                         | **AWAITING OWNER**: one LINE sign-in to FLOW, then agent runs `recent-signins` → owner compares masked ID → `bootstrap-owner <uuid> --confirm` |
+| M Disabled worker / N–O LINE activation | NOT_STARTED — each requires separate explicit owner approval                                                                                   |
+
+Real LINE messages sent in EP05: **0**. Outbound DISABLED, control EMERGENCY_STOP, worker not registered, webhook unconfigured (503), LINE Login not published, Rich Menu and group delivery untouched.
