@@ -70,8 +70,13 @@ process.stdin.on('end', () => {
       );
       // Names (never values) of app environment keys outside the expected set: the OS allow-list
       // of deploy/ecosystem.config.cjs and scripts/flow-lib.ps1, the FLOW keys and PM2's own.
+      // Also added by the launch chain itself (observed, non-secret): PROMPT (cmd.exe default),
+      // PWD (PM2: process cwd) and a key named after the process (PM2).
       row.envKeysOutsideAllowList = Object.keys(env).filter(
-        (k) => !EXPECTED_ENV.has(k.toLowerCase()) && !/^(pm2_|pm_|unique_id$)/i.test(k),
+        (k) =>
+          !EXPECTED_ENV.has(k.toLowerCase()) &&
+          !/^(pm2_|pm_|unique_id$|prompt$|pwd$)/i.test(k) &&
+          k !== p.name,
       );
       row.filterEnv = e.filter_env === true;
     }
