@@ -42,13 +42,28 @@ $r = Invoke-Admin @('emergency-stop', '--confirm') $current
 $r.out | ForEach-Object { Write-Host "   $_" }
 $s = Invoke-Admin @('control-status') $current
 if (($s.out -join ' ') -notmatch 'control EMERGENCY_STOP') { Write-Host 'WARNING: EMERGENCY_STOP could not be verified from the database.' -ForegroundColor Red }
-$w = Get-FlowPm2 | Where-Object name -eq 'flow-worker'
-if ($w -and $w.status -eq 'online') { & $FlowPm2 stop flow-worker 2>&1 | Out-Null; Write-Host '   flow-worker stopped (graceful IPC shutdown)' }
+# The database EMERGENCY_STOP above is the primary containment layer and never depends on PM2.
+# PM2 is only touched when the shared daemon is positively addressable (elevated shell, one daemon).
+try { $w = Get-FlowPm2 | Where-Object name -eq 'flow-worker' }
+catch {
+  Write-Host "PM2 NOT TOUCHED: $($_.Exception.Message)" -ForegroundColor Red
+  Write-Host 'Re-run this script from an elevated PowerShell (Run as administrator). The database stop above stands.' -ForegroundColor Red
+  Write-FlowJournal 'rollback-contain' 'BLOCKED' 'production' @{ control = ($s.out -join ' '); pm2 = $_.Exception.Message }
+  exit 1
+}
+if ($w -and $w.status -eq 'online') { $null = Invoke-FlowPm2Mutation 'stop flow-worker' @('stop', 'flow-worker'); Write-Host '   flow-worker stopped (graceful IPC shutdown)' }
 Write-FlowJournal 'rollback-contain' 'PASS' 'production' @{ control = ($s.out -join ' ') }
 if ($Mode -eq 'contain') { exit 0 }
 
 if ($Mode -eq 'unexpose') {
-  foreach ($n in 'flow-gateway', 'flow-api') { if (Get-FlowPm2 | Where-Object name -eq $n) { & $FlowPm2 stop $n 2>&1 | Out-Null; & $FlowPm2 delete $n 2>&1 | Out-Null; Write-Host "   $n stopped and removed" } }
+  foreach ($n in 'flow-gateway', 'flow-api') {
+    $p = Get-FlowPm2 | Where-Object name -eq $n
+    if ($p) {
+      if (-not ($p.cwd -like "$FlowReleases\*")) { throw "$n is not a FLOW release process. Not touching it." }
+      $null = Invoke-FlowPm2Mutation "stop $n" @('stop', $n); $null = Invoke-FlowPm2Mutation "delete $n" @('delete', $n)
+      Write-Host "   $n stopped and removed"
+    }
+  }
   Write-FlowJournal 'rollback-unexpose' 'PASS' 'production' @{ release = $current }
   Write-Host 'FLOW API and gateway are stopped. Public route answers 502. Database and evidence preserved.' -ForegroundColor Yellow
   exit 0

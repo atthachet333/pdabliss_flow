@@ -48,12 +48,155 @@ function Save-FlowEvidence([string]$Name, $Object) {
   return $p
 }
 
+# ------------------------------------------------------------------ shared PM2 daemon (EP05)
+# Verified on S2A-SERVER (2026-12-01, docs/EP05-PM2-DAEMON.md):
+#  - The shared daemon is started at boot by the SYSTEM task 'PM2 Auto Resurrect Boot' with the
+#    PM2_HOME below, so it and every app it supervises run as NT AUTHORITY\SYSTEM.
+#  - On Windows PM2 ignores PM2_HOME for its sockets: \\.\pipe\rpc.sock and \\.\pipe\pub.sock are
+#    machine-global. Their DACL gives write access only to SYSTEM and Administrators.
+#  - A NON-ELEVATED pm2 call therefore cannot reach the daemon, concludes "no daemon", spawns a new
+#    one as the caller, which cannot bind the pipes and stays behind as an inert orphan that has
+#    overwritten pm2.pid. That is exactly how the second daemon of 2026-11-22 appeared.
+# So every FLOW PM2 call (read or write): pins PM2_HOME and the exact pm2.cmd, requires an elevated
+# caller, requires both pipes to be served by ONE positively identified Daemon.js, never relies on
+# pm2.pid, and after the call re-checks that the serving daemon is the same and no daemon was added.
+$FlowPm2Home = 'C:\Users\This PC\.pm2'
+$FlowPm2Cmd = 'C:\Users\This PC\AppData\Roaming\npm\pm2.cmd'
+$FlowPm2Pipes = @('\\.\pipe\rpc.sock', '\\.\pipe\pub.sock')
+
+function Initialize-FlowPipeProbe {
+  if ('FlowPipeProbe' -as [type]) { return }
+  Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class FlowPipeProbe {
+  [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr CreateFileW(string n, uint a, uint s, IntPtr sa, uint c, uint f, IntPtr t);
+  [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetNamedPipeServerProcessId(IntPtr h, out uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint a, bool i, int pid);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool OpenProcessToken(IntPtr p, uint a, out IntPtr t);
+  [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr t, int c, out int v, int l, out int r);
+  // Server process of a named pipe. Opens a READ-ONLY client handle (Everyone may read) and closes it
+  // at once, like a PM2 CLI connect. Returns the pid, or -(Win32 error) when the pipe cannot be opened.
+  public static long ServerPid(string name) {
+    IntPtr h = CreateFileW(name, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+    if (h == new IntPtr(-1)) return -Marshal.GetLastWin32Error();
+    try { uint pid; return GetNamedPipeServerProcessId(h, out pid) ? (long)pid : -Marshal.GetLastWin32Error(); }
+    finally { CloseHandle(h); }
+  }
+  // Token elevation type of a process: 1 default (no split token, e.g. SYSTEM), 2 full, 3 limited; -1 unknown.
+  public static int ElevationType(int pid) {
+    IntPtr p = OpenProcess(0x1000, false, pid); if (p == IntPtr.Zero) return -1;
+    try { IntPtr t; if (!OpenProcessToken(p, 0x0008, out t)) return -1;
+      try { int v, r; return GetTokenInformation(t, 18, out v, 4, out r) ? v : -1; } finally { CloseHandle(t); } }
+    finally { CloseHandle(p); }
+  }
+}
+'@
+}
+
+# READ-ONLY. Never runs the pm2 CLI. Verdict ROUTABLE only when a pm2 call from this shell provably
+# reaches exactly one daemon; otherwise BLOCKED with reasons.
+function Get-FlowPm2DaemonState([int]$Probes = 3) {
+  Initialize-FlowPipeProbe
+  $reasons = [Collections.Generic.List[string]]::new()
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+  $elevated = ([Security.Principal.WindowsPrincipal]$me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if (-not $elevated) { $reasons.Add('caller is not elevated: the shared pipes grant write only to SYSTEM/Administrators, so a pm2 call from here would spawn an orphan daemon instead of reaching the shared one') }
+  if (-not (Test-Path -LiteralPath $FlowPm2Cmd)) { $reasons.Add("pm2 executable missing: $FlowPm2Cmd") }
+  if (-not (Test-Path -LiteralPath (Join-Path $FlowPm2Home 'dump.pm2'))) { $reasons.Add("PM2_HOME has no dump.pm2: $FlowPm2Home") }
+
+  $all = @(Get-CimInstance Win32_Process)
+  $daemons = @($all | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -match 'pm2[\\/]lib[\\/]Daemon\.js' } | ForEach-Object {
+      $d = $_
+      $o = Invoke-CimMethod -InputObject $d -MethodName GetOwner -ErrorAction SilentlyContinue
+      [pscustomobject][ordered]@{
+        pid         = [int]$d.ProcessId
+        owner       = $(if ($o -and $o.User) { "$($o.Domain)\$($o.User)" } else { 'unknown' })
+        session     = [int]$d.SessionId
+        elevation   = [FlowPipeProbe]::ElevationType([int]$d.ProcessId)
+        created     = $(if ($d.CreationDate) { $d.CreationDate.ToString('o') } else { $null })
+        appChildren = @($all | Where-Object { $_.ParentProcessId -eq $d.ProcessId -and $_.Name -ne 'conhost.exe' }).Count
+        executable  = $d.ExecutablePath
+      }
+    })
+
+  $pipes = @(foreach ($p in $FlowPm2Pipes) {
+      $seen = @(1..$Probes | ForEach-Object { [FlowPipeProbe]::ServerPid($p) } | Sort-Object -Unique)
+      [pscustomobject][ordered]@{ pipe = $p; serverPids = $seen }
+    })
+  $serverPids = @($pipes | ForEach-Object { $_.serverPids } | Sort-Object -Unique)
+  $serverPid = $null
+  if (@($serverPids | Where-Object { $_ -le 0 }).Count) { $reasons.Add("pipe not served: $(($pipes | ForEach-Object { "$($_.pipe)=$($_.serverPids -join '/')" }) -join ' ')") }
+  elseif ($serverPids.Count -ne 1) { $reasons.Add("pipes are served by more than one process: $($serverPids -join ', ')") }
+  else {
+    $serverPid = [int]$serverPids[0]
+    if (-not ($daemons | Where-Object pid -eq $serverPid)) { $reasons.Add("pipe server pid $serverPid is not a PM2 Daemon.js process") }
+  }
+  $orphans = @($daemons | Where-Object { $_.pid -ne $serverPid })
+  foreach ($o in $orphans) {
+    if ($o.appChildren -gt 0) { $reasons.Add("daemon $($o.pid) does not serve the pipes but supervises $($o.appChildren) process(es): application ownership is ambiguous") }
+  }
+
+  $pidFile = Join-Path $FlowPm2Home 'pm2.pid'
+  $pidValue = if (Test-Path -LiteralPath $pidFile) { (Get-Content -LiteralPath $pidFile -Raw).Trim() } else { $null }
+  return [pscustomobject][ordered]@{
+    at             = (Get-Date).ToString('o')
+    verdict        = $(if ($reasons.Count) { 'BLOCKED' } else { 'ROUTABLE' })
+    reasons        = @($reasons)
+    callerElevated = $elevated
+    pm2Home        = $FlowPm2Home
+    pm2Cmd         = $FlowPm2Cmd
+    serverPid      = $serverPid
+    pipes          = $pipes
+    daemons        = $daemons
+    orphanDaemons  = @($orphans | ForEach-Object { $_.pid })
+    pidFile        = [ordered]@{ value = $pidValue; alive = [bool]($pidValue -and ($daemons | Where-Object { "$($_.pid)" -eq $pidValue })); isPipeServer = ("$serverPid" -eq $pidValue) }
+  }
+}
+
+function Assert-FlowPm2Routable {
+  $s = Get-FlowPm2DaemonState
+  if ($s.verdict -ne 'ROUTABLE') { throw "PM2 is not safely addressable from this shell; no pm2 command was run. $($s.reasons -join ' | ')" }
+  return $s
+}
+
+# Runs the exact pm2.cmd with the pinned PM2_HOME. Callers use Get-FlowPm2 / Invoke-FlowPm2Mutation.
+function Invoke-FlowPm2Cli([string[]]$Pm2Args) {
+  $ErrorActionPreference = 'Continue' # PS 5.1: PM2 notices on stderr must not abort; exit code decides
+  $old = $env:PM2_HOME; $env:PM2_HOME = $FlowPm2Home
+  try { & $FlowPm2Cmd @Pm2Args }
+  finally { if ($null -eq $old) { Remove-Item Env:PM2_HOME -ErrorAction SilentlyContinue } else { $env:PM2_HOME = $old } }
+}
+
+function Assert-FlowPm2Unchanged($Before, [string]$Operation) {
+  $after = Get-FlowPm2DaemonState
+  $added = @($after.daemons | Where-Object { @($Before.daemons | ForEach-Object { $_.pid }) -notcontains $_.pid } | ForEach-Object { $_.pid })
+  if ($after.serverPid -ne $Before.serverPid -or $added.Count) {
+    Write-FlowJournal 'pm2-daemon' 'FAIL' '' @{ operation = $Operation; serverBefore = $Before.serverPid; serverAfter = $after.serverPid; addedDaemons = $added }
+    throw "PM2 daemon changed during '$Operation' (serving pid $($Before.serverPid) -> $($after.serverPid); new daemon pids: $($added -join ',')). Stop and investigate; do not retry."
+  }
+}
+
+# Sanitized inventory from the shared daemon (no environment values). Read-only.
 function Get-FlowPm2 {
   $ErrorActionPreference = 'Continue'
-  $json = (& pm2 jlist 2>$null | & node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs')) -join ''
+  $before = Assert-FlowPm2Routable
+  $json = (Invoke-FlowPm2Cli @('jlist') 2>$null | & node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs')) -join ''
+  Assert-FlowPm2Unchanged $before 'jlist'
   if (-not $json) { return @() }
   # PowerShell 5.1 emits a JSON array as ONE pipeline object; ForEach-Object unrolls it.
   return @($json | ConvertFrom-Json | ForEach-Object { $_ })
+}
+
+# The ONLY way FLOW scripts change PM2 state. Output is captured (never echoed: it can be long);
+# the exit code is returned and also left in $LASTEXITCODE.
+function Invoke-FlowPm2Mutation([string]$Operation, [string[]]$Pm2Args) {
+  $before = Assert-FlowPm2Routable
+  $out = @(Invoke-FlowPm2Cli $Pm2Args 2>&1 | ForEach-Object { "$_" })
+  $code = $LASTEXITCODE
+  Assert-FlowPm2Unchanged $before $Operation
+  $global:LASTEXITCODE = $code
+  return [pscustomobject]@{ code = $code; out = $out; daemonPid = $before.serverPid }
 }
 
 function Get-FlowListeners([int[]]$Ports) {
@@ -114,7 +257,3 @@ function Get-FlowArtifactDigests([string]$ReleaseDir) {
 function Assert-FlowName([string]$Name) {
   if ($Name -notmatch '^flow-(reh-)?(api|gateway|worker)$') { throw "Refusing to act on a non-FLOW PM2 process name: $Name" }
 }
-
-# PM2 CLI wrapper for scripts running with ErrorActionPreference=Stop: PM2 prints notices on
-# stderr, which Windows PowerShell 5.1 would turn into terminating errors. Exit code is kept.
-$FlowPm2 = { $ErrorActionPreference = 'Continue'; & pm2.cmd @args }

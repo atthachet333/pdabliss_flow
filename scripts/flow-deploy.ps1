@@ -117,11 +117,12 @@ foreach ($s in $Step) {
       if ($foreign.Count) { throw "Port(s) $(($foreign.port | Sort-Object -Unique) -join ',') are used by another process ($(($foreign.process | Sort-Object -Unique) -join ',')). Not terminating it." }
       $running = @($pm | Where-Object { $_.name -in $api, $gw -and $_.status -eq 'online' -and $_.cwd -eq $Release })
       if ($running.Count -eq 2) { Write-Host '   already running from this release (no change)'; Write-FlowJournal 'start' 'PASS' $Target @{ releaseId = $manifest.releaseId; note = 'already running' }; break }
-      foreach ($n in $api, $gw) { if ($pm | Where-Object name -eq $n) { Assert-FlowName $n; & $FlowPm2 delete $n 2>&1 | Out-Null } }
+      foreach ($n in $api, $gw) { if ($pm | Where-Object name -eq $n) { Assert-FlowName $n; $null = Invoke-FlowPm2Mutation "delete $n" @('delete', $n) } }
       $env:FLOW_PM2_TARGET = $Target
       try {
-        & $FlowPm2 start (Join-Path $Release 'deploy\ecosystem.config.cjs') --only "$api,$gw" 2>&1 | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'pm2 start failed' }
+        $r = Invoke-FlowPm2Mutation "start $api,$gw" @('start', (Join-Path $Release 'deploy\ecosystem.config.cjs'), '--only', "$api,$gw")
+        if ($r.code -ne 0) { throw 'pm2 start failed' }
+        Write-Host "   started under shared PM2 daemon pid $($r.daemonPid)"
       } finally { Remove-Item Env:FLOW_PM2_TARGET -ErrorAction SilentlyContinue }
       $deadline = (Get-Date).AddSeconds(40)
       do {
@@ -216,7 +217,7 @@ foreach ($s in $Step) {
       # pm2 save rewrites the SHARED dump.pm2. Allowed only if the sole difference between the
       # current process list and the existing dump is FLOW api/gateway (never an active worker).
       Require-Confirm
-      $dump = Join-Path $env:USERPROFILE '.pm2\dump.pm2'
+      $dump = Join-Path $FlowPm2Home 'dump.pm2' # the dump the SYSTEM boot task resurrects
       $saved = if (Test-Path $dump) { @((& node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs') --dump $dump) | ConvertFrom-Json | ForEach-Object { $_ }) } else { @() }
       $now = Get-FlowPm2
       $diff = @()
@@ -235,7 +236,8 @@ foreach ($s in $Step) {
         throw 'Not saving. Resolve with the owner (see differences) or persist FLOW separately.'
       }
       Copy-Item -LiteralPath $dump -Destination "$dump.flow-ep05-$(Get-Date -Format 'yyyyMMdd-HHmmss').bak"
-      & $FlowPm2 save 2>&1 | Out-Null
+      $r = Invoke-FlowPm2Mutation 'save' @('save')
+      if ($r.code -ne 0) { throw 'pm2 save failed' }
       $after = @((& node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs') --dump $dump) | ConvertFrom-Json | ForEach-Object { $_.name })
       $ok = ($after -contains $api) -and ($after -contains $gw) -and -not ($after -contains $wk)
       Add-Check 'PM2 persistence' $ok "dump contains $($after.Count) apps incl. $api, $gw; worker persisted: $($after -contains $wk)" 'FLOW api + gateway persisted, worker not'
@@ -248,8 +250,8 @@ foreach ($s in $Step) {
         $p = Get-FlowPm2 | Where-Object name -eq $n
         if ($p) {
           if (-not ($p.cwd -like "$FlowReleases\*")) { throw "$n is not a FLOW release process. Not touching it." }
-          & $FlowPm2 stop $n 2>&1 | Out-Null
-          & $FlowPm2 delete $n 2>&1 | Out-Null
+          $null = Invoke-FlowPm2Mutation "stop $n" @('stop', $n)
+          $null = Invoke-FlowPm2Mutation "delete $n" @('delete', $n)
           Write-Host "   stopped and removed $n"
         }
       }

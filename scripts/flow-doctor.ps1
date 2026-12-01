@@ -84,8 +84,18 @@ if ($CompareTo) {
 C 'host.identity' $(if ($env:COMPUTERNAME -eq 'S2A-SERVER') { 'PASS' } else { 'FAIL' }) $env:COMPUTERNAME 'S2A-SERVER (authorized company server)' 'Run only on the company server.' 'all'
 $nodeV = (node -v) 2>$null
 C 'runtime.node' $(if ($nodeV -match '^v(2[2-9]|[3-9]\d)\.') { 'PASS' } else { 'FAIL' }) "$nodeV" '>= 22.12 (repository engines)' 'Use the installed shared Node; do not upgrade globally without approval.' 'D,G'
-$pm2V = (pm2 -v) 2>$null
-C 'runtime.pm2' $(if ($pm2V) { 'PASS' } else { 'FAIL' }) "$pm2V" 'PM2 available' '' 'G'
+# Version from the installed package (no pm2 CLI call: from a non-elevated shell it would spawn a daemon).
+$pm2Pkg = Join-Path (Split-Path -Parent $FlowPm2Cmd) 'node_modules\pm2\package.json'
+$pm2V = if (Test-Path -LiteralPath $pm2Pkg) { (Get-Content -Raw -LiteralPath $pm2Pkg | ConvertFrom-Json).version } else { $null }
+C 'runtime.pm2' $(if ($pm2V) { 'PASS' } else { 'FAIL' }) "$pm2V at $FlowPm2Cmd" 'PM2 installed at the pinned path' '' 'G'
+$daemon = Get-FlowPm2DaemonState
+$dsum = ($daemon.daemons | ForEach-Object { "$($_.pid)[$($_.owner) s$($_.session) e$($_.elevation) apps=$($_.appChildren)]" }) -join ' '
+C 'pm2.daemon' $(if ($daemon.verdict -eq 'ROUTABLE') { 'PASS' } else { 'BLOCKED' }) $(if ($daemon.verdict -eq 'ROUTABLE') { "pipes served by $($daemon.serverPid) only; daemons: $dsum" } else { $daemon.reasons -join ' | ' }) 'elevated caller; rpc+pub pipes served by one Daemon.js; no other daemon supervises apps' 'Run from an elevated PowerShell. If ownership is ambiguous: no PM2 mutation (docs\EP05-PM2-DAEMON.md).' 'G,L,M'
+if ($daemon.orphanDaemons.Count) {
+  C 'pm2.orphans' 'INFO' "inert daemon(s) $($daemon.orphanDaemons -join ',') serve no pipe and supervise nothing" 'none' 'Owner decision (docs\EP05-PM2-DAEMON.md); not required for FLOW.' ''
+}
+C 'pm2.pidfile' $(if ($daemon.pidFile.isPipeServer) { 'PASS' } else { 'INFO' }) "pm2.pid=$($daemon.pidFile.value) alive=$($daemon.pidFile.alive) isPipeServer=$($daemon.pidFile.isPipeServer)" "pm2.pid = serving daemon $($daemon.serverPid)" 'FLOW never uses pm2.pid; other tooling (hr-line-bot deploy) does. Owner decision.' ''
+$pm2Ok = $daemon.verdict -eq 'ROUTABLE'
 $drive = Get-PSDrive D
 C 'host.disk' $(if ($drive.Free -gt 20GB) { 'PASS' } else { 'FAIL' }) ("D: {0:N0} GB free" -f ($drive.Free / 1GB)) '> 20 GB' 'Free space on D:' 'D,J'
 $os = Get-CimInstance Win32_OperatingSystem
@@ -135,32 +145,36 @@ if ($rel -and (Get-FlowManifest $rel)) {
   $same = -not ($FlowArtifactDirs | Where-Object { $d.$_.sha256 -ne $m.artifacts.$_.sha256 })
   C 'release.identity' $(if ($same) { 'PASS' } else { 'FAIL' }) "$($m.releaseId) commit $($m.commit.Substring(0,12))" 'artifact digests = manifest' 'Rebuild with scripts\flow-release.ps1; never edit a release in place.' 'D,G'
   # database (through the guarded migration status, migration account, read-only)
-  $old = $env:FLOW_ENV_FILE; $env:FLOW_ENV_FILE = $envFile
-  Push-Location $rel
-  $raw = (node scripts/flow-migrate.mjs status --target $Target 2>$null) -join "`n"
-  Pop-Location
-  if ($null -eq $old) { Remove-Item Env:FLOW_ENV_FILE -ErrorAction SilentlyContinue } else { $env:FLOW_ENV_FILE = $old }
-  if ($raw -match '\{') {
-    $st = $raw.Substring($raw.IndexOf('{')) | ConvertFrom-Json
-    if ($st.before) {
-      C 'db.identity' $(if ($st.before.identity.database -eq $cfg.db) { 'PASS' } else { 'FAIL' }) "$($st.before.identity.database) as $($st.before.identity.account) on $($st.before.identity.serverHost) ($($st.before.identity.server)) tz=$($st.before.identity.sessionTimeZone) fk=$($st.before.identity.foreignKeyChecks)" "$($cfg.db), migration account, this host, UTC, FK on" '' 'F'
-      C 'db.migrations' $(if (-not $st.problems -and @($st.before.pending).Count -eq 0) { 'PASS' } elseif (-not $st.problems) { 'INFO' } else { 'FAIL' }) "state=$($st.before.state) applied=$(@($st.before.applied).Count) pending=$(@($st.before.pending).Count) tables=$(@($st.before.tables).Count) fks=$($st.before.foreignKeys) charset=$($st.before.schema.charset)" 'all committed migrations applied, no drift' $(if ($st.problems) { $st.problems -join '; ' } else { 'flow-deploy.ps1 -Step migrate' }) 'F'
-    } else { C 'db.identity' 'FAIL' "$($st.error)" 'verified connection' 'See error; database guard refused or unreachable.' 'E,F' }
-  } else { C 'db.identity' 'BLOCKED' 'migration status produced no result' 'verified connection' '' 'E,F' }
+  if (-not (Test-Path -LiteralPath $envFile)) {
+    C 'db.identity' 'BLOCKED' 'not checked: deployment configuration missing (see config.file)' 'verified connection' 'Owner: run scripts\flow-db-provision.ps1 once.' 'E,F'
+  } else {
+    $old = $env:FLOW_ENV_FILE; $env:FLOW_ENV_FILE = $envFile
+    Push-Location $rel
+    $raw = (node scripts/flow-migrate.mjs status --target $Target 2>$null) -join "`n"
+    Pop-Location
+    if ($null -eq $old) { Remove-Item Env:FLOW_ENV_FILE -ErrorAction SilentlyContinue } else { $env:FLOW_ENV_FILE = $old }
+    if ($raw -match '\{') {
+      $st = $raw.Substring($raw.IndexOf('{')) | ConvertFrom-Json
+      if ($st.before) {
+        C 'db.identity' $(if ($st.before.identity.database -eq $cfg.db) { 'PASS' } else { 'FAIL' }) "$($st.before.identity.database) as $($st.before.identity.account) on $($st.before.identity.serverHost) ($($st.before.identity.server)) tz=$($st.before.identity.sessionTimeZone) fk=$($st.before.identity.foreignKeyChecks)" "$($cfg.db), migration account, this host, UTC, FK on" '' 'F'
+        C 'db.migrations' $(if (-not $st.problems -and @($st.before.pending).Count -eq 0) { 'PASS' } elseif (-not $st.problems) { 'INFO' } else { 'FAIL' }) "state=$($st.before.state) applied=$(@($st.before.applied).Count) pending=$(@($st.before.pending).Count) tables=$(@($st.before.tables).Count) fks=$($st.before.foreignKeys) charset=$($st.before.schema.charset)" 'all committed migrations applied, no drift' $(if ($st.problems) { $st.problems -join '; ' } else { 'flow-deploy.ps1 -Step migrate' }) 'F'
+      } else { C 'db.identity' 'FAIL' "$($st.error)" 'verified connection' 'See error; database guard refused or unreachable.' 'E,F' }
+    } else { C 'db.identity' 'BLOCKED' 'migration status produced no result' 'verified connection' '' 'E,F' }
+  }
 } else {
   C 'release.identity' 'BLOCKED' 'no staged release' 'identified release with manifest' 'scripts\flow-release.ps1' 'D,G'
 }
 
 # ------------------------------------------------------------------ PM2, ports, local HTTP
-$pm = Get-FlowPm2
+$pm = if ($pm2Ok) { Get-FlowPm2 } else { @() }
 $flow = @($pm | Where-Object { $_.name -like "$($cfg.prefix)-*" -and ($cfg.prefix -ne 'flow' -or $_.name -notlike 'flow-reh-*') })
 $foreignNames = @($pm | Where-Object { $_.name -in "$($cfg.prefix)-api", "$($cfg.prefix)-gateway", "$($cfg.prefix)-worker" -and -not ($_.cwd -like "$FlowReleases\*") })
-C 'pm2.names' $(if ($foreignNames.Count) { 'FAIL' } else { 'PASS' }) $(if ($flow.Count) { ($flow | ForEach-Object { "$($_.name)=$($_.status)/r$($_.restarts)" }) -join ' ' } else { 'no FLOW processes registered' }) 'FLOW names unused or owned by a FLOW release' 'Never reuse a name owned by another system.' 'G'
+C 'pm2.names' $(if (-not $pm2Ok) { 'BLOCKED' } elseif ($foreignNames.Count) { 'FAIL' } else { 'PASS' }) $(if ($flow.Count) { ($flow | ForEach-Object { "$($_.name)=$($_.status)/r$($_.restarts)" }) -join ' ' } else { 'no FLOW processes registered' }) 'FLOW names unused or owned by a FLOW release' 'Never reuse a name owned by another system.' 'G'
 foreach ($p in $flow) {
   C "pm2.env.$($p.name)" $(if ($p.filterEnv -and @($p.secretLikeEnvKeys).Count -eq 0) { 'PASS' } else { 'FAIL' }) "filter_env=$($p.filterEnv) secret-like keys=$(@($p.secretLikeEnvKeys).Count)" 'no secrets in PM2 env (dump.pm2)' 'Restart from deploy\ecosystem.config.cjs.' 'G'
 }
 $wk = $pm | Where-Object name -eq "$($cfg.prefix)-worker"
-C 'worker.state' $(if (-not $wk -or $wk.status -ne 'online') { 'PASS' } else { 'AWAITING_APPROVAL' }) $(if ($wk) { $wk.status } else { 'not registered' }) 'not running until owner approves a DISABLED startup' '' 'M'
+C 'worker.state' $(if (-not $pm2Ok) { 'BLOCKED' } elseif (-not $wk -or $wk.status -ne 'online') { 'PASS' } else { 'AWAITING_APPROVAL' }) $(if ($wk) { $wk.status } else { 'not registered' }) 'not running until owner approves a DISABLED startup' '' 'M'
 $ls = Get-FlowListeners @($cfg.api, $cfg.gateway)
 $own = @($flow | Where-Object status -eq 'online' | ForEach-Object { $_.pid })
 $foreignL = @($ls | Where-Object { $own -notcontains $_.pid })
