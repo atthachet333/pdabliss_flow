@@ -108,7 +108,8 @@ module.exports = {
     { ...common('gateway'), script: 'apps/api/dist/gateway-main.js' },
     {
       ...common('worker'),
-      script: 'apps/worker/dist/index.js',
+      // worker-main.js, not index.js: same PM2 container issue as the gateway (EP05).
+      script: 'apps/worker/dist/worker-main.js',
       autostart: false,
       env: { ...common('worker').env, FLOW_OUTBOUND_MODE: 'DISABLED' },
     },

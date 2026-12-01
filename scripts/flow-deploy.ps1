@@ -12,6 +12,11 @@
                   served artifact = release artifact, DB control state, worker not running
     promote       (production) CURRENT_RELEASE.txt + deploys.log, only after a passing verify of this release
     persist       (production) pm2 save, only if the sole change vs the shared dump.pm2 is FLOW api/gateway
+    worker-start  (separately owner-approved) register + start <prefix>-worker in DISABLED mode only,
+                  after the gates: control EMERGENCY_STOP, config DISABLED, |clock offset| < 1 s
+    worker-verify worker online from this release, clean env, mode DISABLED, start-up log, no errors,
+                  control EMERGENCY_STOP, api/gateway unaffected
+    worker-stop   stop + delete <prefix>-worker only (exact name, FLOW release ownership)
     stop          stop + delete <prefix>-api / <prefix>-gateway by exact name (rehearsal cleanup /
                   production containment). Never touches other PM2 processes. Never runs pm2 save.
   Production additionally requires -Confirm production for migrate/start/stop.
@@ -266,6 +271,73 @@ foreach ($s in $Step) {
         }
       }
       Write-FlowJournal 'stop' 'PASS' $Target @{ releaseId = $manifest.releaseId }
+    }
+    'worker-start' {
+      # Separately owner-approved activation stage (M). DISABLED only: the worker records due
+      # reminders as "not sent (outbound disabled)"; it has no LINE client in this mode.
+      Require-Confirm
+      $mode = (@(Get-Content -LiteralPath $envFile) | Where-Object { $_ -match '^\s*FLOW_OUTBOUND_MODE\s*=' } | Select-Object -Last 1) -replace '^\s*FLOW_OUTBOUND_MODE\s*=\s*', ''
+      if ($mode -and $mode.Trim() -ne 'DISABLED') { throw "configuration FLOW_OUTBOUND_MODE is '$mode'; worker-start only runs DISABLED." }
+      $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
+      $json = ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
+      if ($json.control.state -ne 'EMERGENCY_STOP') { throw "persistent control is $($json.control.state); worker-start requires EMERGENCY_STOP." }
+      $samples = @(w32tm /stripchart /computer:time.windows.com /samples:3 /dataonly 2>$null | Where-Object { $_ -match ',\s*([+-]\d+\.\d+)s' } | ForEach-Object { [double]($_ -replace '^.*,\s*([+-]\d+\.\d+)s.*$', '$1') })
+      $maxOff = if ($samples.Count) { ($samples | ForEach-Object { [math]::Abs($_) } | Measure-Object -Maximum).Maximum } else { $null }
+      $w32 = Get-CimInstance Win32_Service -Filter "Name='W32Time'"
+      if ($null -eq $maxOff -or $maxOff -ge 1 -or $w32.State -ne 'Running') { throw "time gate failed (max |offset| $maxOff s, W32Time $($w32.State)); worker not started." }
+      Add-Check 'worker gates' $true "control EMERGENCY_STOP, mode DISABLED, max |offset| $([math]::Round($maxOff,3)) s" 'EMERGENCY_STOP, DISABLED, |offset| < 1 s'
+      $pm = Get-FlowPm2
+      $p = $pm | Where-Object name -eq $wk
+      if ($p -and -not ($p.cwd -like "$FlowReleases\*")) { throw "PM2 name $wk is used by a non-FLOW process. Not touching it." }
+      if ($p -and $p.status -eq 'online') { throw "$wk is already online; stop it first (worker-stop)." }
+      if ($p) { Assert-FlowName $wk; $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk) }
+      $env:FLOW_PM2_TARGET = $Target
+      try {
+        $r = Invoke-FlowPm2Mutation "register $wk" @('start', (Join-Path $Release 'deploy\ecosystem.config.cjs'), '--only', $wk)
+        if ($r.code -ne 0) { throw 'pm2 start (register worker) failed' }
+        $p = Get-FlowPm2 | Where-Object name -eq $wk
+        if ($p -and $p.status -ne 'online') { $r = Invoke-FlowPm2Mutation "start $wk" @('restart', $wk); if ($r.code -ne 0) { throw 'pm2 restart (start worker) failed' } }
+      } finally { Remove-Item Env:FLOW_PM2_TARGET -ErrorAction SilentlyContinue }
+      Start-Sleep -Seconds 8
+      $p = Get-FlowPm2 | Where-Object name -eq $wk
+      $ok = [bool]$p -and $p.status -eq 'online'
+      Add-Check 'worker start (DISABLED)' $ok $(if ($p) { "$($p.name)=$($p.status)/r$($p.restarts)" } else { 'absent' }) 'online'
+      Write-FlowJournal 'worker-start' $(if ($ok) { 'PASS' } else { 'FAIL' }) $Target @{ releaseId = $manifest.releaseId; mode = 'DISABLED' }
+      if (-not $ok) { throw 'worker did not come online (see FLOW logs).' }
+    }
+    'worker-verify' {
+      Start-Sleep -Seconds 3
+      $pm = Get-FlowPm2
+      $p = $pm | Where-Object name -eq $wk
+      Add-Check "$wk online from release" ([bool]$p -and $p.status -eq 'online' -and $p.cwd -eq $Release -and $p.restarts -eq 0) $(if ($p) { "$($p.status) restarts=$($p.restarts) release=$($p.flowEnv.FLOW_RELEASE_ID)" } else { 'absent' }) 'online, 0 restarts, this release'
+      Add-Check "$wk env hygiene + mode" ([bool]$p -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0 -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'DISABLED') $(if ($p) { "mode=$($p.flowEnv.FLOW_OUTBOUND_MODE) secretKeys=$(@($p.secretLikeEnvKeys).Count) outsideAllowList=$(@($p.envKeysOutsideAllowList).Count)" } else { 'absent' }) 'DISABLED, clean environment'
+      $wlog = Join-Path $FlowLogs "$wk-out.log"
+      $started = if (Test-Path $wlog) { Get-Content $wlog -Tail 200 | Where-Object { $_ -match 'FLOW worker started' } | Select-Object -Last 1 } else { $null }
+      Add-Check 'worker start-up log' ($started -match '"mode":"DISABLED"' -and $started -match '"liveTest":null') $(if ($started) { 'started, mode DISABLED, no live test' } else { 'no start line' }) 'mode DISABLED, liveTest null'
+      $werr = Join-Path $FlowLogs "$wk-error.log"
+      $errLines = if (Test-Path $werr) { @(Get-Content $werr -Tail 50 | Where-Object { $_ -match '"level":"(error|warn)"' }) } else { @() }
+      Add-Check 'worker errors' ($errLines.Count -eq 0) "$($errLines.Count) warning/error line(s)" 'none'
+      $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
+      $json = ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
+      Add-Check 'database control state' ($json.control.state -eq 'EMERGENCY_STOP') "control=$($json.control.state) deliveries=$(($json.deliveries | ConvertTo-Json -Compress))" 'EMERGENCY_STOP'
+      foreach ($n in $api, $gw) { $q = $pm | Where-Object name -eq $n; if ($q) { Add-Check "$n unaffected" ($q.status -eq 'online') "$($q.status)/r$($q.restarts)" 'online' } }
+      $fail = @($results | Where-Object status -eq 'FAIL').Count
+      $ev = Save-FlowEvidence "worker-verify-$Target" ([ordered]@{ target = $Target; releaseId = $manifest.releaseId; at = (Get-Date).ToString('o'); checks = $results })
+      Write-FlowJournal 'worker-verify' $(if ($fail) { 'FAIL' } else { 'PASS' }) $Target @{ releaseId = $manifest.releaseId; failed = $fail; evidence = $ev }
+      Write-Host ("   {0} checks, {1} failed. Evidence: {2}" -f $results.Count, $fail, $ev)
+      if ($fail) { exit 1 }
+    }
+    'worker-stop' {
+      Require-Confirm
+      Assert-FlowName $wk
+      $p = Get-FlowPm2 | Where-Object name -eq $wk
+      if ($p) {
+        if (-not ($p.cwd -like "$FlowReleases\*")) { throw "$wk is not a FLOW release process. Not touching it." }
+        $null = Invoke-FlowPm2Mutation "stop $wk" @('stop', $wk)
+        $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk)
+        Write-Host "   stopped and removed $wk (graceful IPC shutdown)"
+      } else { Write-Host "   $wk not registered (no change)" }
+      Write-FlowJournal 'worker-stop' 'PASS' $Target @{ releaseId = $manifest.releaseId }
     }
     default { throw "Unknown step: $s" }
   }
