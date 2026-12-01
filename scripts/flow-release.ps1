@@ -63,7 +63,11 @@ $tar = Join-Path $env:TEMP "flow-$sha7-$([guid]::NewGuid().ToString('N')).tar"
 try {
   Invoke-Native 'git archive' { git -C $Repo archive --format=tar -o $tar $sha }
   Invoke-Native 'extract' { tar.exe -xf $tar -C $dir }
-} finally { Remove-Item -LiteralPath $tar -Force -ErrorAction SilentlyContinue }
+} finally {
+  # .NET, not Remove-Item: %TEMP% is an 8.3 short path on this host (C:\Users\THISPC~1\...), which
+  # Windows PowerShell 5.1's Remove-Item cannot normalize when the current location is on C:.
+  try { [IO.File]::Delete($tar) } catch { Write-Host "warning: could not remove $tar" -ForegroundColor Yellow }
+}
 
 Push-Location -LiteralPath $dir
 try {
