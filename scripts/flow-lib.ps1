@@ -166,7 +166,7 @@ function Assert-FlowPm2Routable {
 # session tokens, so the CLI is started with a cleared environment: this allow-list + PM2_HOME.
 $FlowPm2EnvAllow = @('SystemRoot', 'SystemDrive', 'windir', 'Path', 'PATHEXT', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA',
   'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'COMPUTERNAME', 'USERNAME', 'USERDOMAIN', 'ProgramFiles', 'ProgramData',
-  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'ComSpec', 'FLOW_PM2_TARGET')
+  'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'ComSpec', 'FLOW_PM2_TARGET', 'FLOW_PM2_START_WORKER')
 
 # Runs the exact pm2.cmd with the pinned PM2_HOME and the allow-listed environment. Returns stdout
 # and stderr lines; leaves the exit code in $LASTEXITCODE. Callers use Get-FlowPm2 / Invoke-FlowPm2Mutation.

@@ -110,7 +110,10 @@ module.exports = {
       ...common('worker'),
       // worker-main.js, not index.js: same PM2 container issue as the gateway (EP05).
       script: 'apps/worker/dist/worker-main.js',
-      autostart: false,
+      // PM2 honours autostart:false on EVERY start of the app, so the worker can only run when the
+      // guarded flow-deploy.ps1 worker-start step (gates passed) launches PM2 with
+      // FLOW_PM2_START_WORKER=DISABLED. A plain `pm2 start` of this file never starts it.
+      autostart: process.env.FLOW_PM2_START_WORKER === 'DISABLED',
       env: { ...common('worker').env, FLOW_OUTBOUND_MODE: 'DISABLED' },
     },
   ],

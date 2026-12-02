@@ -40,7 +40,14 @@ process.stdin.on('end', () => {
       ...['SystemRoot', 'SystemDrive', 'windir', 'PATH', 'Path', 'PATHEXT', 'TEMP', 'TMP'],
       ...['USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'COMPUTERNAME'],
       ...['USERNAME', 'USERDOMAIN', 'ProgramFiles', 'ProgramData', 'NUMBER_OF_PROCESSORS'],
-      ...['PROCESSOR_ARCHITECTURE', 'OS', 'ComSpec', 'FLOW_PM2_TARGET', ...FLOW_KEYS],
+      ...[
+        'PROCESSOR_ARCHITECTURE',
+        'OS',
+        'ComSpec',
+        'FLOW_PM2_TARGET',
+        'FLOW_PM2_START_WORKER',
+        ...FLOW_KEYS,
+      ],
     ].map((k) => k.toLowerCase()),
   );
   const rows = list.map((p) => {

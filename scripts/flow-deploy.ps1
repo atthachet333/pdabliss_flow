@@ -291,13 +291,11 @@ foreach ($s in $Step) {
       if ($p -and -not ($p.cwd -like "$FlowReleases\*")) { throw "PM2 name $wk is used by a non-FLOW process. Not touching it." }
       if ($p -and $p.status -eq 'online') { throw "$wk is already online; stop it first (worker-stop)." }
       if ($p) { Assert-FlowName $wk; $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk) }
-      $env:FLOW_PM2_TARGET = $Target
+      $env:FLOW_PM2_TARGET = $Target; $env:FLOW_PM2_START_WORKER = 'DISABLED'  # the ONLY place this is set
       try {
-        $r = Invoke-FlowPm2Mutation "register $wk" @('start', (Join-Path $Release 'deploy\ecosystem.config.cjs'), '--only', $wk)
-        if ($r.code -ne 0) { throw 'pm2 start (register worker) failed' }
-        $p = Get-FlowPm2 | Where-Object name -eq $wk
-        if ($p -and $p.status -ne 'online') { $r = Invoke-FlowPm2Mutation "start $wk" @('restart', $wk); if ($r.code -ne 0) { throw 'pm2 restart (start worker) failed' } }
-      } finally { Remove-Item Env:FLOW_PM2_TARGET -ErrorAction SilentlyContinue }
+        $r = Invoke-FlowPm2Mutation "start $wk (DISABLED)" @('start', (Join-Path $Release 'deploy\ecosystem.config.cjs'), '--only', $wk)
+        if ($r.code -ne 0) { throw 'pm2 start (worker) failed' }
+      } finally { Remove-Item Env:FLOW_PM2_TARGET, Env:FLOW_PM2_START_WORKER -ErrorAction SilentlyContinue }
       Start-Sleep -Seconds 8
       $p = Get-FlowPm2 | Where-Object name -eq $wk
       $ok = [bool]$p -and $p.status -eq 'online'
