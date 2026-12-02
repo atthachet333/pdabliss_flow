@@ -364,3 +364,24 @@ Real LINE messages sent in EP05: **0**. Outbound DISABLED, control EMERGENCY_STO
    Optional (shared settings): HSTS on the Cloudflare zone; removal of the inert PM2 daemon 32820 (EP05-PM2-DAEMON.md §3).
 
 Real LINE messages sent in EP05: **0**.
+
+## Session 3 (continued) — 2026-12-01 23:38 → 2026-12-02 20:06 +07:00 — owner administration acceptance; activation prepared
+
+### Owner administration acceptance — PASS
+
+- Production API log after the bootstrap (23:37:57–23:38:44): 38 API requests, **all 2xx, 0 server errors**, empty error log — `GET /api/v1/me` 200 ×16, `GET /api/v1/admin/{overview,summary,users,workspaces,access-requests}` 200 ×17, `/api/v1/today` 200, `/api/auth/session` 200.
+- Database (read-only): owner **ACTIVE / OWNER**, authzVersion 3 (current); 2 active sessions, both used after the promotion; 1 user in total.
+- **Correction** to the bootstrap entry: the authzVersion bump does _not_ end sessions. It is an optimistic-concurrency guard for authorization-changing writes (`policy.ts` `lockAuthorizationTarget`); sessions end only on suspend/revoke. Authorization is evaluated per request from the database, which is why the owner reached the Administration Center without a new LINE sign-in.
+- Step-up: `lineAuthenticatedAt` is empty on both sessions (no fresh LINE token at those sign-ins). `POST /api/v1/admin/notifications/control` (delivery control) and membership-role removal require a LINE sign-in within the last 15 minutes — any control change must follow a fresh sign-in from LINE.
+- Delivery state unchanged: control EMERGENCY_STOP v2; 0 deliveries, 0 worker heartbeats, 0 webhook events, 0 group destinations; configuration `FLOW_OUTBOUND_MODE=DISABLED`; LINE Messaging credentials not configured; public webhook 503; worker not registered.
+
+### Activation preparation (production not changed)
+
+- Same PM2 defect found in the worker entry (`index.js` direct-run check never fires under `ProcessContainerFork.js`: online, never ticking). Fixed with `apps/worker/src/worker-main.ts` + regression test (new entry runs `main()`, old entry provably does nothing). Gates: lint, typecheck, Prettier, **379 unit tests**. Commit `304fb78`.
+- `flow-deploy.ps1` gains `worker-start` (DISABLED only; gates: control EMERGENCY_STOP, configuration DISABLED, |clock offset| < 1 s), `worker-verify` and `worker-stop`.
+- Rehearsal found that PM2 honours `autostart: false` on every start of an app; the ecosystem now enables the worker's autostart only when the launch environment carries `FLOW_PM2_START_WORKER=DISABLED`, set solely by `worker-start` (a plain `pm2 start` of the ecosystem never starts the worker). Commit `98c8275`.
+- Candidate **`20261202-200256-flow-98c8275`**: all scans PASS. Rehearsal: verify 33/33; worker-start + worker-verify **42/42** (DISABLED, clean env, no live test, no errors); heartbeat mode DISABLED, 3 ticks, **0 deliveries**, control EMERGENCY_STOP; graceful IPC stop (heartbeat stopped); no rehearsal process left.
+- Production doctor (read-only, 20:05): 27 PASS, 0 FAIL — still release `0d54d5b`, worker not registered.
+- Owner checklist: [EP05-ACTIVATION-CHECKLIST.md](EP05-ACTIVATION-CHECKLIST.md) (stages 1–6 in dependency order with exact commands, console settings, approval phrases and containment).
+
+Real LINE messages sent in EP05: **0**.
