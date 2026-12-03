@@ -1,13 +1,13 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
-State on 2026-12-03 12:50: passive production deployment verified; Platform Owner bootstrapped
-and administration accepted; **stage 1 complete**. Stages 2–6 not started. Each stage needs the
+State on 2026-12-03 12:57: passive production deployment verified; Platform Owner bootstrapped
+and administration accepted; **stages 1 and 2 complete**. Stages 3–6 not started. Each stage needs the
 owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
 stage is verified.
 
 Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker not
-registered, LINE "Use webhook" OFF (FLOW's endpoint verifies signatures: unsigned → 401), LINE
-Login unpublished, no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
+registered, LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
+unsigned → 401; FLOW never replies), LINE Login unpublished, no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
 unrestricted `PRODUCTION` mode refused in code. Real LINE messages sent: 0.
 
 Production release: `20261202-200256-flow-98c8275` (worker fixes; promoted and persisted
@@ -19,7 +19,7 @@ Production release: `20261202-200256-flow-98c8275` (worker fixes; promoted and p
 | ----- | ----------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------- |
 | 0     | Owner administration acceptance                 | done 2026-12-01 23:38                                     | —                                                                | no                                           |
 | 1     | LINE Messaging credentials + release 98c8275    | done 2026-12-03 12:50                                     | given 2026-12-03                                                 | no                                           |
-| 2     | Webhook enabled in LINE Developers              | owner (console) + agent verify                            | `Approve stage 2: webhook`                                       | no (FLOW never replies)                      |
+| 2     | Webhook enabled in LINE Developers              | done 2026-12-03 12:57                                     | given 2026-12-03                                                 | no (FLOW never replies)                      |
 | 3     | Worker in DISABLED mode                         | agent                                                     | `Approve stage 3: worker DISABLED`                               | no (no LINE client exists in this mode)      |
 | 4     | Bounded canary (LIVE_TEST)                      | owner (Owner Console) + agent                             | `Approve stage 4: canary <session> cap <1-3> until <time ≤ 2 h>` | **yes, at most 1–3 to the owner's own chat** |
 | 5     | LINE Login publication                          | owner (console)                                           | `Approve stage 5: publish LINE Login`                            | no                                           |
@@ -58,7 +58,14 @@ Agent then: doctor (`config.line-secrets` 2/2) → deploys release `98c8275` to 
 non-interference compare. Effect: webhook signature verification and read-only quota/profile
 access become possible. FLOW still cannot send: no send/push/reply exists in the API.
 
-## Stage 2 — Webhook (no outbound)
+## Stage 2 — Webhook (no outbound) — DONE 2026-12-03
+
+Result: LINE reports endpoint `https://flow.pdabliss.com/api/line/webhook` **active**; owner's
+Verify at 12:53:29 → FLOW 200 (LINE-signed). `webhook_events` holds only id, type, source type and
+timestamps (no message text, no LINE ids); 0 events so far — the owner was already Sally's friend
+(LINE profile check: 200), so no follow event was sent. Control EMERGENCY_STOP, 0 deliveries,
+LINE consumption 0; doctor 28 PASS; non-interference PASS. Optional real-event check: send Sally
+one message → FLOW records one `message` event (type only). Instructions follow for reference.
 
 Owner, LINE Developers (developers.line.biz) → provider → the **Messaging API** channel of
 **Sally | PDA BLISS** (`@138zyggc`) → **Messaging API** tab → _Webhook settings_:
@@ -96,7 +103,18 @@ Gates enforced by the step: control `EMERGENCY_STOP`, configuration `FLOW_OUTBOU
 clock offset < 1 s with W32Time running. The worker records due reminders as "not sent (outbound
 disabled)" and writes a heartbeat (Admin → Health). Rehearsed 2026-12-02 on the rehearsal target:
 started DISABLED, 3 ticks, 0 deliveries, graceful stop. The worker is not persisted in PM2's
-startup list unless the owner approves that separately (`persist` refuses an online worker).
+startup list unless the owner approves that separately (`persist` refuses an online worker), so
+after a server restart it stays stopped until started again.
+
+Production on 2026-12-03 has 0 appointments and 0 reminder rules, so the worker will find nothing
+due; deliveries stay 0. Agent verifies: `worker-verify` (online from this release, clean env,
+mode DISABLED, start-up log, no errors, control EMERGENCY_STOP, api/gateway unaffected), heartbeats
+in the database (mode DISABLED), LINE consumption unchanged (0), doctor, non-interference.
+While the worker runs, API/gateway redeploys refuse to start (stop the worker first).
+
+Containment (agent, or owner on the server console):
+
+```n
 
 ## Stage 4 — Bounded canary (the first real messages)
 
@@ -123,7 +141,9 @@ Sequence:
 Containment at any time (server console, no web access needed):
 
 ```
+
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-rollback.ps1 -Mode contain -Confirm production
+
 ```
 
 ## Stage 5 — LINE Login publication
@@ -144,3 +164,4 @@ production app (all routes are already served and checked).
 
 - HSTS on the Cloudflare zone `pdabliss.com` (affects every site in the zone).
 - Removal of the inert PM2 daemon 32820 and correction of `pm2.pid` (EP05-PM2-DAEMON.md §3).
+```

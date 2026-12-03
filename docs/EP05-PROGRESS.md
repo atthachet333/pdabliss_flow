@@ -417,3 +417,15 @@ Real LINE messages sent in EP05: **0**.
 - Checklist corrected: the owner's private-chat destination is created `ACTIVE` at LINE sign-in (not by the webhook); the webhook adds friend status. Stage 2 owner steps made exact.
 
 Real LINE messages sent in EP05: **0**.
+
+## Session 4 — 2026-12-03 12:53–12:57 +07:00 — Stage 2 COMPLETE (webhook)
+
+- Owner approval "Approve stage 2: webhook"; owner set the webhook URL, Verify = Success, Use webhook = ON.
+- LINE configuration (read-only `GET /v2/bot/channel/webhook/endpoint`): `https://flow.pdabliss.com/api/line/webhook`, **active=true**. LINE consumption 0.
+- FLOW API log: owner's Verify at 12:53:29 → `POST /api/line/webhook` **200** (LINE-signed, destination = Sally). Since stage 1 only the agent's own probes (unsigned 401, self-test 200/403/401, LINE test 200). No 5xx; API and gateway error logs empty.
+- Database (read-only transaction, `flow_prod_app`): `webhook_events` columns are `eventId, type, sourceType, receivedAt, expiresAt` only — no message text, no LINE ids (7-day retention); 0 events recorded (an empty Verify payload records nothing). `line_friends`: no rows. Owner ACTIVE/OWNER; private destination ACTIVE (created at sign-in); destinations: 1 PRIVATE_USER, 0 groups. Control EMERGENCY_STOP v2; deliveries 0; heartbeats 0; no audit entries since 12:51.
+- Owner friendship: LINE `GET /v2/bot/profile/{owner}` **200** (owner is Sally's friend; display name not printed or stored). Being a friend since before the webhook, no follow event exists, so FLOW shows friend status "unknown" (expected; only a signed unfollow blocks delivery). Optional real-event check: owner sends Sally one message → one `message` event (type only).
+- Doctor **28 PASS** (`20261203-125556-doctor-production.json`); non-interference **PASS** (`20261203-125547-noninterference.json`); flow-api/flow-gateway online r0.
+- Stage 3 prepared (checklist): production has 0 appointments / 0 reminder rules, so the DISABLED worker will find nothing due.
+
+Real LINE messages sent in EP05: **0**.
