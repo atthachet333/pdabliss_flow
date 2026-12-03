@@ -854,6 +854,59 @@ export function defineEp03(
       assert.equal(g.pusher.calls.length, 0);
     });
 
+    it('EP05 deployment canary: every attempt counts against the cap across restarts; a closed window fails closed', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a); // three reminders to the private chat only
+      const canary = (until: Date) => ({
+        liveTest: {
+          session: 'owner-canary-test',
+          cap: 1,
+          until,
+          allowList: new Set([w.mine]),
+          countEveryAttempt: true,
+        },
+      });
+      const far = new Date(Date.UTC(2026, 11, 31));
+      const e = w.engine('LIVE_TEST', canary(far), w.s, 'canary-1', { allowGroupPush: false });
+      w.at(PREV_DAY);
+      w.pusher.script.push({ kind: 'rejected', status: 400, reason: 'provider-rejected' });
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(byFire(await w.deliveries(appt.id), PREV_DAY).status, 'FAILED');
+      assert.equal(w.pusher.calls.length, 1);
+      // A restarted worker (new process, same approved session) must not attempt again.
+      const restarted = w.engine('LIVE_TEST', canary(far), w.s, 'canary-2', {
+        allowGroupPush: false,
+      });
+      w.at(MORNING);
+      await restarted.refreshQuota();
+      await restarted.tick();
+      const morning = byFire(await w.deliveries(appt.id), MORNING);
+      assert.equal(morning.status, 'SUPPRESSED');
+      assert.equal(morning.reasonCode, 'live-test-cap-reached');
+      assert.equal(w.pusher.calls.length, 1, 'one attempt in total for the session');
+
+      // Expired authorization: a due reminder after the window is suppressed, never sent.
+      const v = await world(makeStore);
+      const ap = await v.create(v.a);
+      const late = v.engine('LIVE_TEST', {
+        liveTest: {
+          session: 'owner-canary-late',
+          cap: 1,
+          until: new Date(Date.parse(PREV_DAY)),
+          allowList: new Set([v.mine]),
+          countEveryAttempt: true,
+        },
+      });
+      v.at(PREV_DAY);
+      await late.refreshQuota();
+      await late.tick();
+      const closed = byFire(await v.deliveries(ap.id), PREV_DAY);
+      assert.equal(closed.status, 'SUPPRESSED');
+      assert.equal(closed.reasonCode, 'live-test-window-closed');
+      assert.equal(v.pusher.calls.length, 0);
+    });
+
     it('EP02-era records are quarantined; unfollowed recipients are suppressed', async () => {
       const w = await world(makeStore);
       const appt = await w.create(w.a);

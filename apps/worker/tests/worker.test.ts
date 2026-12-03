@@ -47,6 +47,7 @@ describe('EP05 deployment activation policy', () => {
     const c = parseWorkerConfig(canary, now);
     assert.equal(c.mode, 'LIVE_TEST');
     assert.equal(c.liveTest?.cap, 1);
+    assert.equal(c.liveTest?.countEveryAttempt, true, 'a deployment canary counts every attempt');
     const refused: Record<string, string>[] = [
       { FLOW_LIVE_TEST_APPROVED: 'owner-approved' }, // development approval does not carry over
       { FLOW_LIVE_TEST_APPROVED: 'owner-approved:rehearsal:ep05-canary-1' },
@@ -98,6 +99,7 @@ describe('worker configuration (fail closed)', () => {
     const c = parseWorkerConfig(live, now);
     assert.equal(c.liveTest?.cap, 5);
     assert.ok(c.liveTest?.allowList.has(dest));
+    assert.equal(c.liveTest?.countEveryAttempt, undefined);
     for (const k of Object.keys(live).filter((k) => k !== 'FLOW_OUTBOUND_MODE')) {
       const env: Record<string, string> = { ...live };
       delete env[k];

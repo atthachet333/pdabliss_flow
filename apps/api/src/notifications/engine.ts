@@ -19,6 +19,7 @@ import {
   buildSallyMessage,
   decideQuota,
   DEFAULT_RETRY_POLICY,
+  DELIVERY_STATUSES,
   type DeliveryReason,
   deliveryIdentity,
   nextRetryAt,
@@ -95,6 +96,12 @@ export interface LiveTestConfig {
   until: Date;
   /** Approved destination ids (FLOW UUIDs, never LINE ids). */
   allowList: ReadonlySet<string>;
+  /**
+   * EP05 deployment canary: every delivery that ever reached transport under this session counts
+   * against the cap, whatever its later status (a rejected FAILED attempt included). The count
+   * lives in the database, so it holds across retries, restarts and new worker processes.
+   */
+  countEveryAttempt?: boolean;
 }
 
 export interface EngineConfig {
@@ -625,7 +632,11 @@ export class NotificationEngine {
       if (gate?.state !== 'RUNNING' || gate.version !== control.version)
         return { ok: false as const, reason: 'control-changed' as const };
       const m = await tx.lockQuotaMonth(month, now);
-      const used = await tx.sumLiveSessionCost(live.session, LIVE_COUNTED, d.id);
+      const used = await tx.sumLiveSessionCost(
+        live.session,
+        live.countEveryAttempt ? [...DELIVERY_STATUSES] : LIVE_COUNTED,
+        d.id,
+      );
       if (used + (cost as number) > live.cap)
         return { ok: false as const, reason: 'live-test-cap-reached' as const };
       const q = decideQuota(

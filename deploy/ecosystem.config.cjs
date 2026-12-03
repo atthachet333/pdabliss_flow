@@ -11,6 +11,10 @@
  *    unrelated tokens); only the explicit allow-list below reaches FLOW processes.
  *  - Names are FLOW-only (flow-*, flow-reh-*). The worker is never auto-started: it is
  *    registered separately after the owner approves a DISABLED startup, with outbound DISABLED.
+ *  - EP05 stage 4: the ONLY way the worker runs LIVE_TEST is an owner-approved bounded canary
+ *    launched by `flow-deploy.ps1 -Step worker-canary` (FLOW_PM2_START_WORKER=LIVE_TEST plus the
+ *    five non-secret FLOW_LIVE_TEST_* values, after its gates). A canary worker never restarts
+ *    by itself and is never persisted (persist refuses while a worker is online).
  *  - Ports come from the deployment file (API_PORT / GATEWAY_PORT only are read here).
  */
 const { readFileSync, existsSync } = require('node:fs');
@@ -100,6 +104,32 @@ const common = (name) => ({
   },
 });
 
+// Worker launch mode: set only by flow-deploy.ps1 (worker-start = DISABLED, worker-canary =
+// LIVE_TEST). Anything else leaves the worker unstartable.
+const launch = process.env.FLOW_PM2_START_WORKER;
+const CANARY_KEYS = [
+  'FLOW_LIVE_TEST_APPROVED',
+  'FLOW_LIVE_TEST_SESSION',
+  'FLOW_LIVE_TEST_DESTINATIONS',
+  'FLOW_LIVE_TEST_CAP',
+  'FLOW_LIVE_TEST_UNTIL',
+];
+let canary = {};
+if (launch === 'LIVE_TEST') {
+  const session = process.env.FLOW_LIVE_TEST_SESSION ?? '';
+  if (
+    !/^[a-z0-9-]{3,40}$/.test(session) ||
+    process.env.FLOW_LIVE_TEST_APPROVED !== `owner-approved:${target}:${session}` ||
+    CANARY_KEYS.some((k) => !process.env[k])
+  )
+    throw new Error(
+      'A LIVE_TEST canary launch needs the complete target- and session-bound approval.',
+    );
+  // The worker validates these again (cap, window, destinations) and refuses on any doubt.
+  canary = Object.fromEntries(CANARY_KEYS.map((k) => [k, process.env[k]]));
+}
+const workerMode = launch === 'LIVE_TEST' ? 'LIVE_TEST' : 'DISABLED';
+
 module.exports = {
   apps: [
     { ...common('api'), script: 'apps/api/dist/server.js' },
@@ -111,10 +141,12 @@ module.exports = {
       // worker-main.js, not index.js: same PM2 container issue as the gateway (EP05).
       script: 'apps/worker/dist/worker-main.js',
       // PM2 honours autostart:false on EVERY start of the app, so the worker can only run when the
-      // guarded flow-deploy.ps1 worker-start step (gates passed) launches PM2 with
-      // FLOW_PM2_START_WORKER=DISABLED. A plain `pm2 start` of this file never starts it.
-      autostart: process.env.FLOW_PM2_START_WORKER === 'DISABLED',
-      env: { ...common('worker').env, FLOW_OUTBOUND_MODE: 'DISABLED' },
+      // guarded flow-deploy.ps1 worker-start (DISABLED) or worker-canary (LIVE_TEST) step launches
+      // PM2 with FLOW_PM2_START_WORKER. A plain `pm2 start` of this file never starts it.
+      autostart: launch === 'DISABLED' || launch === 'LIVE_TEST',
+      // A canary worker that exits (crash, expired window) stays down: nothing restarts it unattended.
+      autorestart: workerMode !== 'LIVE_TEST',
+      env: { ...common('worker').env, FLOW_OUTBOUND_MODE: workerMode, ...canary },
     },
   ],
 };

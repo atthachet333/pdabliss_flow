@@ -17,6 +17,17 @@
     worker-verify worker online from this release, clean env, mode DISABLED, start-up log, no errors,
                   control EMERGENCY_STOP, api/gateway unaffected
     worker-stop   stop + delete <prefix>-worker only (exact name, FLOW release ownership)
+    worker-canary (EP05 stage 4, owner-approved) replace the DISABLED worker with a bounded LIVE_TEST
+                  canary worker: -Session <label> -Cap <n> -WindowMinutes <m> -Destination <uuid>
+                  -Approval '<the owner's exact approval phrase>'. Gates: phrase matches the values,
+                  single-use session, promoted + verified release, control EMERGENCY_STOP, clock
+                  |offset| < 1 s, and flow-admin canary-preflight (owner's own ACTIVE private chat,
+                  LINE friend, quota >= cap, no reminder already due in the window). Never persisted,
+                  never auto-restarted. Delivery stays EMERGENCY_STOP: only the owner resumes it.
+    worker-canary-watch  follows the approved canary; as soon as the cap is used and nothing is in
+                  flight (or the window ends, or the canary worker exits) it runs worker-canary-end
+    worker-canary-end    audited server-side emergency-stop, canary worker stopped, worker back to
+                  DISABLED (same gates as worker-start). Idempotent; safe at any time.
     stop          stop + delete <prefix>-api / <prefix>-gateway by exact name (rehearsal cleanup /
                   production containment). Never touches other PM2 processes. Never runs pm2 save.
   Production additionally requires -Confirm production for migrate/start/stop.
@@ -26,7 +37,13 @@ param(
   [Parameter(Mandatory)][ValidateSet('production', 'rehearsal')][string]$Target,
   [Parameter(Mandatory)][string]$Release,
   [Parameter(Mandatory)][string[]]$Step,
-  [string]$Confirm = ''
+  [string]$Confirm = '',
+  # worker-canary only (EP05 stage 4)
+  [string]$Session = '',
+  [int]$Cap = 0,
+  [int]$WindowMinutes = 0,
+  [string]$Destination = '',
+  [string]$Approval = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +82,79 @@ function Invoke-FlowNode([string[]]$NodeArgs) {
     Pop-Location
     foreach ($k in $old.Keys) { if ($null -eq $old[$k]) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } else { Set-Item "Env:$k" $old[$k] } }
   }
+}
+
+function Get-FlowDeploymentState {
+  $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
+  return ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
+}
+# flow-admin command printing one JSON line; returns the exit code and the parsed object.
+function Invoke-FlowAdminJson([string[]]$AdminArgs) {
+  $r = Invoke-FlowNode (@('apps/api/dist/cli/flow-admin.js') + $AdminArgs)
+  $line = $r.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1
+  return [pscustomobject]@{ code = $r.code; json = $(if ($line) { $line | ConvertFrom-Json } else { $null }); out = $r.out }
+}
+function Assert-FlowClock {
+  $samples = @(w32tm /stripchart /computer:time.windows.com /samples:3 /dataonly 2>$null | Where-Object { $_ -match ',\s*([+-]\d+\.\d+)s' } | ForEach-Object { [double]($_ -replace '^.*,\s*([+-]\d+\.\d+)s.*$', '$1') })
+  $maxOff = if ($samples.Count) { ($samples | ForEach-Object { [math]::Abs($_) } | Measure-Object -Maximum).Maximum } else { $null }
+  $w32 = Get-CimInstance Win32_Service -Filter "Name='W32Time'"
+  if ($null -eq $maxOff -or $maxOff -ge 1 -or $w32.State -ne 'Running') { throw "time gate failed (max |offset| $maxOff s, W32Time $($w32.State)); worker not started." }
+  return $maxOff
+}
+function Stop-FlowWorker {
+  Assert-FlowName $wk
+  $p = Get-FlowPm2 | Where-Object name -eq $wk
+  if ($p) {
+    if (-not ($p.cwd -like "$FlowReleases\*")) { throw "$wk is not a FLOW release process. Not touching it." }
+    $null = Invoke-FlowPm2Mutation "stop $wk" @('stop', $wk)
+    $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk)
+    Write-Host "   stopped and removed $wk (graceful IPC shutdown)"
+  } else { Write-Host "   $wk not registered (no change)" }
+}
+# Starts the worker from this release. Mode DISABLED, or LIVE_TEST with the five canary values.
+# FLOW_PM2_START_WORKER and the canary values exist only for the duration of this one pm2 call.
+function Start-FlowWorker([string]$Mode, [hashtable]$CanaryEnv = @{}) {
+  $pm = Get-FlowPm2
+  $p = $pm | Where-Object name -eq $wk
+  if ($p -and -not ($p.cwd -like "$FlowReleases\*")) { throw "PM2 name $wk is used by a non-FLOW process. Not touching it." }
+  if ($p -and $p.status -eq 'online') { throw "$wk is already online; stop it first (worker-stop)." }
+  if ($p) { Assert-FlowName $wk; $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk) }
+  $env:FLOW_PM2_TARGET = $Target; $env:FLOW_PM2_START_WORKER = $Mode
+  foreach ($k in $CanaryEnv.Keys) { Set-Item "Env:$k" $CanaryEnv[$k] }
+  try {
+    $r = Invoke-FlowPm2Mutation "start $wk ($Mode)" @('start', (Join-Path $Release 'deploy\ecosystem.config.cjs'), '--only', $wk)
+    if ($r.code -ne 0) { throw "pm2 start (worker $Mode) failed" }
+  } finally {
+    Remove-Item Env:FLOW_PM2_TARGET, Env:FLOW_PM2_START_WORKER -ErrorAction SilentlyContinue
+    foreach ($k in $CanaryEnv.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue }
+  }
+  Start-Sleep -Seconds 8
+  return (Get-FlowPm2 | Where-Object name -eq $wk)
+}
+# Every journal entry of a phase for this target (the resume state keeps only the last one).
+function Get-FlowJournalEntries([string]$Phase) {
+  if (-not (Test-Path -LiteralPath $FlowJournal)) { return @() }
+  return @(Get-Content -LiteralPath $FlowJournal -Encoding UTF8 | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.phase -eq $Phase -and $_.target -eq $Target })
+}
+# Containment for a canary: stop dispatch first (audited, never resumes), then the canary worker,
+# then the worker back to DISABLED. Safe to run at any time, any number of times.
+function Stop-FlowCanary([string]$Why) {
+  $es = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'emergency-stop', '--confirm')
+  $es.out | Where-Object { $_ -match '^control ' } | ForEach-Object { Write-Host "   $_" }
+  $state = Get-FlowDeploymentState
+  Add-Check 'delivery control restored' ($es.code -eq 0 -and $state.control.state -eq 'EMERGENCY_STOP') "control=$($state.control.state) v$($state.control.version)" 'EMERGENCY_STOP'
+  Stop-FlowWorker
+  $p = $null
+  try {
+    $off = Assert-FlowClock
+    if ($state.control.state -ne 'EMERGENCY_STOP') { throw 'control is not EMERGENCY_STOP; the worker stays stopped.' }
+    $p = Start-FlowWorker 'DISABLED'
+  } catch { Write-Host "   worker not restarted DISABLED: $($_.Exception.Message)" -ForegroundColor Yellow }
+  $ok = [bool]$p -and $p.status -eq 'online' -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'DISABLED' -and -not $p.flowEnv.FLOW_LIVE_TEST_SESSION
+  Add-Check 'worker back to DISABLED' $ok $(if ($p) { "$($p.name)=$($p.status)/r$($p.restarts) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE)" } else { 'stopped' }) 'online DISABLED, no canary values'
+  $fail = @($results | Where-Object status -eq 'FAIL').Count
+  Write-FlowJournal 'worker-canary-end' $(if ($fail) { 'FAIL' } else { 'PASS' }) $Target @{ releaseId = $manifest.releaseId; reason = $Why; control = $state.control.state; worker = $(if ($p) { $p.flowEnv.FLOW_OUTBOUND_MODE } else { 'stopped' }) }
+  if ($fail) { throw 'Canary containment incomplete (see FAIL lines). Delivery control was set to EMERGENCY_STOP first.' }
 }
 
 foreach ($s in $Step) {
@@ -278,26 +368,11 @@ foreach ($s in $Step) {
       Require-Confirm
       $mode = (@(Get-Content -LiteralPath $envFile) | Where-Object { $_ -match '^\s*FLOW_OUTBOUND_MODE\s*=' } | Select-Object -Last 1) -replace '^\s*FLOW_OUTBOUND_MODE\s*=\s*', ''
       if ($mode -and $mode.Trim() -ne 'DISABLED') { throw "configuration FLOW_OUTBOUND_MODE is '$mode'; worker-start only runs DISABLED." }
-      $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
-      $json = ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
+      $json = Get-FlowDeploymentState
       if ($json.control.state -ne 'EMERGENCY_STOP') { throw "persistent control is $($json.control.state); worker-start requires EMERGENCY_STOP." }
-      $samples = @(w32tm /stripchart /computer:time.windows.com /samples:3 /dataonly 2>$null | Where-Object { $_ -match ',\s*([+-]\d+\.\d+)s' } | ForEach-Object { [double]($_ -replace '^.*,\s*([+-]\d+\.\d+)s.*$', '$1') })
-      $maxOff = if ($samples.Count) { ($samples | ForEach-Object { [math]::Abs($_) } | Measure-Object -Maximum).Maximum } else { $null }
-      $w32 = Get-CimInstance Win32_Service -Filter "Name='W32Time'"
-      if ($null -eq $maxOff -or $maxOff -ge 1 -or $w32.State -ne 'Running') { throw "time gate failed (max |offset| $maxOff s, W32Time $($w32.State)); worker not started." }
+      $maxOff = Assert-FlowClock
       Add-Check 'worker gates' $true "control EMERGENCY_STOP, mode DISABLED, max |offset| $([math]::Round($maxOff,3)) s" 'EMERGENCY_STOP, DISABLED, |offset| < 1 s'
-      $pm = Get-FlowPm2
-      $p = $pm | Where-Object name -eq $wk
-      if ($p -and -not ($p.cwd -like "$FlowReleases\*")) { throw "PM2 name $wk is used by a non-FLOW process. Not touching it." }
-      if ($p -and $p.status -eq 'online') { throw "$wk is already online; stop it first (worker-stop)." }
-      if ($p) { Assert-FlowName $wk; $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk) }
-      $env:FLOW_PM2_TARGET = $Target; $env:FLOW_PM2_START_WORKER = 'DISABLED'  # the ONLY place this is set
-      try {
-        $r = Invoke-FlowPm2Mutation "start $wk (DISABLED)" @('start', (Join-Path $Release 'deploy\ecosystem.config.cjs'), '--only', $wk)
-        if ($r.code -ne 0) { throw 'pm2 start (worker) failed' }
-      } finally { Remove-Item Env:FLOW_PM2_TARGET, Env:FLOW_PM2_START_WORKER -ErrorAction SilentlyContinue }
-      Start-Sleep -Seconds 8
-      $p = Get-FlowPm2 | Where-Object name -eq $wk
+      $p = Start-FlowWorker 'DISABLED'
       $ok = [bool]$p -and $p.status -eq 'online'
       Add-Check 'worker start (DISABLED)' $ok $(if ($p) { "$($p.name)=$($p.status)/r$($p.restarts)" } else { 'absent' }) 'online'
       Write-FlowJournal 'worker-start' $(if ($ok) { 'PASS' } else { 'FAIL' }) $Target @{ releaseId = $manifest.releaseId; mode = 'DISABLED' }
@@ -313,7 +388,9 @@ foreach ($s in $Step) {
       $started = if (Test-Path $wlog) { Get-Content $wlog -Tail 200 | Where-Object { $_ -match 'FLOW worker started' } | Select-Object -Last 1 } else { $null }
       Add-Check 'worker start-up log' ($started -match '"mode":"DISABLED"' -and $started -match '"liveTest":null') $(if ($started) { 'started, mode DISABLED, no live test' } else { 'no start line' }) 'mode DISABLED, liveTest null'
       $werr = Join-Path $FlowLogs "$wk-error.log"
-      $errLines = if (Test-Path $werr) { @(Get-Content $werr -Tail 50 | Where-Object { $_ -match '"level":"(error|warn)"' }) } else { @() }
+      # Only lines written since this worker process started (earlier runs append to the same log).
+      $since = if ($p -and $p.uptimeMs) { (Get-Date).ToUniversalTime().AddMilliseconds(-$p.uptimeMs - 5000) } else { [datetime]::MinValue }
+      $errLines = if (Test-Path $werr) { @(Get-Content $werr -Tail 200 | Where-Object { $_ -match '"level":"(error|warn)"' -and $_ -match '"time":"([^"]+)"' -and ([datetime]::Parse($Matches[1]).ToUniversalTime() -ge $since) }) } else { @() }
       Add-Check 'worker errors' ($errLines.Count -eq 0) "$($errLines.Count) warning/error line(s)" 'none'
       $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
       $json = ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
@@ -327,15 +404,106 @@ foreach ($s in $Step) {
     }
     'worker-stop' {
       Require-Confirm
-      Assert-FlowName $wk
-      $p = Get-FlowPm2 | Where-Object name -eq $wk
-      if ($p) {
-        if (-not ($p.cwd -like "$FlowReleases\*")) { throw "$wk is not a FLOW release process. Not touching it." }
-        $null = Invoke-FlowPm2Mutation "stop $wk" @('stop', $wk)
-        $null = Invoke-FlowPm2Mutation "delete $wk" @('delete', $wk)
-        Write-Host "   stopped and removed $wk (graceful IPC shutdown)"
-      } else { Write-Host "   $wk not registered (no change)" }
+      Stop-FlowWorker
       Write-FlowJournal 'worker-stop' 'PASS' $Target @{ releaseId = $manifest.releaseId }
+    }
+    'worker-canary' {
+      # EP05 stage 4: ONE owner-approved, bounded LIVE_TEST canary. Every gate fails closed.
+      Require-Confirm
+      $expected = "Approve stage 4: canary $Session cap $Cap window $WindowMinutes"
+      $phrase = ($Approval -replace '\s+', ' ').Trim()
+      $okArgs = $Session -cmatch '^[a-z0-9-]{3,40}$' -and $Cap -ge 1 -and $Cap -le 3 -and $WindowMinutes -ge 5 -and $WindowMinutes -le 120 -and $Destination -match '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      Add-Check 'canary parameters' $okArgs "session=$Session cap=$Cap window=$WindowMinutes min destination=$Destination" 'session [a-z0-9-]{3,40}, cap 1-3, window 5-120 min, one FLOW destination id'
+      Add-Check 'owner approval phrase' ($phrase -ceq $expected) "'$phrase'" "'$expected'"
+      # A launch (PASS, or FAIL after a launch attempt) spends the label; a BLOCKED refusal changed nothing.
+      $earlier = @(Get-FlowJournalEntries 'worker-canary' | Where-Object { $_.detail.session -eq $Session -and $_.status -in 'PASS', 'FAIL' })
+      Add-Check 'session single-use (journal)' ($earlier.Count -eq 0) "$($earlier.Count) earlier canary launch(es) with this session" 'none'
+      if ($Target -eq 'production') {
+        $cur = Join-Path $FlowRoot 'CURRENT_RELEASE.txt'
+        $curRel = if (Test-Path $cur) { (Get-Content $cur -TotalCount 1).Trim() } else { '' }
+        $v = (Get-FlowJournalState)['production/verify']
+        Add-Check 'promoted + verified release' ($curRel -eq $Release -and $v -and $v.status -eq 'PASS' -and $v.detail.releaseId -eq $manifest.releaseId) "current=$(Split-Path $curRel -Leaf) verify=$($v.status)/$($v.detail.releaseId)" $manifest.releaseId
+      }
+      $mode = (@(Get-Content -LiteralPath $envFile) | Where-Object { $_ -match '^\s*FLOW_OUTBOUND_MODE\s*=' } | Select-Object -Last 1) -replace '^\s*FLOW_OUTBOUND_MODE\s*=\s*', ''
+      Add-Check 'configuration file mode' (-not $mode -or $mode.Trim() -eq 'DISABLED') "FLOW_OUTBOUND_MODE=$mode" 'DISABLED (the canary values come only from this step)'
+      $pm = Get-FlowPm2
+      $p = $pm | Where-Object name -eq $wk
+      Add-Check 'current worker' (-not $p -or ($p.cwd -like "$FlowReleases\*" -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'DISABLED')) $(if ($p) { "$($p.status) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE)" } else { 'not registered' }) 'absent or DISABLED'
+      foreach ($n in $api, $gw) { $q = $pm | Where-Object name -eq $n; Add-Check "$n online" ([bool]$q -and $q.status -eq 'online' -and $q.cwd -eq $Release) $(if ($q) { "$($q.status) release=$($q.flowEnv.FLOW_RELEASE_ID)" } else { 'absent' }) 'online from this release' }
+      $clockOk = $true; $off = $null
+      try { $off = Assert-FlowClock } catch { $clockOk = $false }
+      Add-Check 'clock' $clockOk "max |offset| $(if ($null -ne $off) { [math]::Round($off, 3) } else { 'n/a' }) s" '< 1 s, W32Time running'
+      if (@($results | Where-Object status -eq 'FAIL').Count) {
+        Write-FlowJournal 'worker-canary' 'BLOCKED' $Target @{ releaseId = $manifest.releaseId; session = $Session; failed = @($results | Where-Object status -eq 'FAIL' | ForEach-Object { $_.check }) }
+        throw 'Canary refused before any change (see FAIL lines).'
+      }
+      # The window counts from here; the preflight sees the same end instant the worker gets.
+      $until = (Get-Date).ToUniversalTime().AddMinutes($WindowMinutes).ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+      $pf = Invoke-FlowAdminJson @('canary-preflight', '--destination', $Destination.ToLower(), '--session', $Session, '--cap', "$Cap", '--until', $until)
+      $j = $pf.json
+      Add-Check 'canary preflight (database + LINE)' ($pf.code -eq 0 -and $j -and $j.ok) $(if ($j) { "control=$($j.control) dest=$($j.destination.kind)/$($j.destination.status) ownersOwnChat=$($j.destination.ownersOwnChat) registry=$($j.destination.friendRegistry) friend=$($j.line.friend) remaining=$($j.line.remaining) dueInWindow=$($j.activeDueInWindow) sessionAttempts=$($j.sessionAttempts)$(if ($j.problems.Count) { ' :: ' + ($j.problems -join '; ') })" } else { "exit $($pf.code)" }) 'all gates pass'
+      if (-not ($pf.code -eq 0 -and $j -and $j.ok)) {
+        Write-FlowJournal 'worker-canary' 'BLOCKED' $Target @{ releaseId = $manifest.releaseId; session = $Session; problems = $(if ($j) { $j.problems } else { @("exit $($pf.code)") }) }
+        throw 'Canary refused by the preflight (nothing changed).'
+      }
+      Stop-FlowWorker
+      $canaryEnv = @{
+        FLOW_LIVE_TEST_APPROVED     = "owner-approved:$($Target):$Session"
+        FLOW_LIVE_TEST_SESSION      = $Session
+        FLOW_LIVE_TEST_DESTINATIONS = $Destination.ToLower()
+        FLOW_LIVE_TEST_CAP          = "$Cap"
+        FLOW_LIVE_TEST_UNTIL        = $until
+      }
+      $p = $null
+      try { $p = Start-FlowWorker 'LIVE_TEST' $canaryEnv } catch { Write-Host "   $($_.Exception.Message)" -ForegroundColor Yellow }
+      $wlog = Join-Path $FlowLogs "$wk-out.log"
+      $started = if (Test-Path $wlog) { Get-Content $wlog -Tail 100 | Where-Object { $_ -match 'FLOW worker started' } | Select-Object -Last 1 } else { $null }
+      $liveOk = [bool]$p -and $p.status -eq 'online' -and $p.restarts -eq 0 -and -not $p.autorestart -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'LIVE_TEST' -and $p.flowEnv.FLOW_LIVE_TEST_SESSION -eq $Session -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0 -and $started -match '"mode":"LIVE_TEST"' -and $started -match "`"session`":`"$Session`"" -and $started -match "`"cap`":$Cap," -and $started -match '"destinations":1'
+      Add-Check 'canary worker online' $liveOk $(if ($p) { "$($p.status)/r$($p.restarts) autorestart=$($p.autorestart) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE) session=$($p.flowEnv.FLOW_LIVE_TEST_SESSION) until=$($p.flowEnv.FLOW_LIVE_TEST_UNTIL) log=$([bool]$started)" } else { 'not online (worker refused to start or exited)' }) "online LIVE_TEST, no auto-restart, session $Session, cap $Cap, 1 destination"
+      $after = Get-FlowDeploymentState
+      Add-Check 'delivery control unchanged' ($after.control.state -eq 'EMERGENCY_STOP') "control=$($after.control.state)" 'EMERGENCY_STOP (only the owner resumes it)'
+      if (-not $liveOk -or $after.control.state -ne 'EMERGENCY_STOP') {
+        Write-FlowJournal 'worker-canary' 'FAIL' $Target @{ releaseId = $manifest.releaseId; session = $Session; until = $until }
+        $werr = Join-Path $FlowLogs "$wk-error.log"
+        if (Test-Path $werr) { Write-Host '   last worker error lines:'; Get-Content $werr -Tail 5 | ForEach-Object { Write-Host "     $_" } }
+        Stop-FlowCanary 'canary start failed'
+        throw 'Canary worker did not start as approved; contained (EMERGENCY_STOP, worker DISABLED).'
+      }
+      $ev = Save-FlowEvidence "worker-canary-$Target" ([ordered]@{ target = $Target; releaseId = $manifest.releaseId; session = $Session; cap = $Cap; until = $until; destination = $Destination.ToLower(); approval = $phrase; preflight = $j; checks = $results })
+      Write-FlowJournal 'worker-canary' 'PASS' $Target @{ releaseId = $manifest.releaseId; session = $Session; cap = $Cap; until = $until; destination = $Destination.ToLower(); startedAt = (Get-Date).ToUniversalTime().ToString('o'); evidence = $ev }
+      Write-Host "   canary worker ready; window ends $until. Delivery is still EMERGENCY_STOP." -ForegroundColor Green
+    }
+    'worker-canary-watch' {
+      # Follows the last approved canary of this target and contains it as soon as it is done.
+      Require-Confirm
+      $c = Get-FlowJournalEntries 'worker-canary' | Where-Object status -eq 'PASS' | Select-Object -Last 1
+      if (-not $c) { throw 'No approved canary launch in the journal.' }
+      $cs = $c.detail.session; $cd = $c.detail.destination; $ccap = [int]$c.detail.cap
+      $cUntil = [datetime]::Parse($c.detail.until).ToUniversalTime()
+      $since = ([datetime]::Parse($c.detail.startedAt).ToUniversalTime()).AddHours(-2).ToString('o')
+      $why = $null; $last = ''; $nextPm2 = Get-Date
+      while (-not $why) {
+        $r = Invoke-FlowAdminJson @('canary-status', '--destination', $cd, '--session', $cs, '--since', $since)
+        $sj = $r.json
+        if ($sj) {
+          $line = "control=$($sj.control) attempts=$($sj.session.attempts) inFlight=$($sj.session.inFlight) accepted=$($sj.session.accepted) byStatus=$(($sj.session.byStatus | ConvertTo-Json -Compress)) recent=$((@($sj.sinceDeliveries | ForEach-Object { "$($_.status)$(if ($_.toCanaryDestination) { '*' })" }) -join ','))"
+          if ($line -ne $last) { Write-Host ("   {0:HH:mm:ss} {1}" -f (Get-Date), $line); $last = $line }
+          if ($sj.session.attempts -ge $ccap -and $sj.session.inFlight -eq 0) { $why = "cap used ($($sj.session.attempts) attempt(s): $(($sj.session.byStatus | ConvertTo-Json -Compress)))" }
+        }
+        if (-not $why -and (Get-Date).ToUniversalTime() -ge $cUntil) { $why = 'approved window ended' }
+        if (-not $why -and (Get-Date) -ge $nextPm2) {
+          $wp = Get-FlowPm2 | Where-Object name -eq $wk
+          if (-not $wp -or $wp.status -ne 'online' -or $wp.flowEnv.FLOW_LIVE_TEST_SESSION -ne $cs) { $why = "canary worker is no longer running ($(if ($wp) { "$($wp.status) mode=$($wp.flowEnv.FLOW_OUTBOUND_MODE)" } else { 'absent' }))" }
+          $nextPm2 = (Get-Date).AddSeconds(30)
+        }
+        if (-not $why) { Start-Sleep -Seconds 3 }
+      }
+      Write-Host "   ending canary: $why" -ForegroundColor Cyan
+      Stop-FlowCanary $why
+    }
+    'worker-canary-end' {
+      Require-Confirm
+      Stop-FlowCanary 'manual end'
     }
     default { throw "Unknown step: $s" }
   }

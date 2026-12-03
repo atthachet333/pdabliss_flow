@@ -37,6 +37,7 @@ export interface WorkerConfig {
     cap: number;
     until: Date;
     allowList: ReadonlySet<string>;
+    countEveryAttempt?: boolean;
   } | null;
 }
 
@@ -156,7 +157,14 @@ export function parseWorkerConfig(
       problems.push(
         `FLOW_LIVE_TEST_UNTIL: the test window may be at most ${maxWindow / 3_600_000} hours`,
       );
-    liveTest = { session, cap, until, allowList: new Set(ids) };
+    // A deployment canary counts every attempt of the session, not only successful ones.
+    liveTest = {
+      session,
+      cap,
+      until,
+      allowList: new Set(ids),
+      ...(deployment ? { countEveryAttempt: true } : {}),
+    };
   }
   if (problems.length) throw new WorkerConfigError(problems);
   return { mode: mode as OutboundMode, pollMs, batchSize, assetBaseUrl, liveTest };

@@ -7,6 +7,8 @@
  *   npm run admin -- promote-owner <user-uuid> --confirm      (emergency recovery)
  *   npm run admin -- recent-signins                            (new workstation bootstrap, step 1)
  *   npm run admin -- bootstrap-owner <user-uuid> --confirm     (new workstation bootstrap, step 2)
+ *   flow-admin canary-preflight --destination <uuid> --session <s> --cap <n> --until <iso>   (EP05, read-only)
+ *   flow-admin canary-status --destination <uuid> --session <s> --since <iso> [--line]       (EP05, read-only)
  *
  * New-workstation bootstrap (no EP01 access file available): the owner opens FLOW from LINE
  * once — LINE verifies the identity server-side and FLOW records a NEW account. Within 30
@@ -18,6 +20,7 @@
  * computer). Output never shows full LINE ids, secrets or connection strings.
  */
 import { copyFileSync, existsSync } from 'node:fs';
+import { quotaMonthKey } from '@flow/shared';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileAccessStore, maskUserId } from '../auth/access.js';
@@ -25,9 +28,11 @@ import { loadSecretFile, mergeEnv, SecretFileError } from '../config/secret-file
 import { ApiError, UUID_RE } from '../core/context.js';
 import { DbGuardError } from '../db/guard.js';
 import { DeploymentPolicyError } from '../deployment/policy.js';
+import { canaryPreflight, canaryStatus } from '../deployment/canary.js';
 import { openRuntimeStore, RuntimeStartError } from '../deployment/runtime.js';
 import { audit } from '../domain/audit.js';
 import { importOwner } from '../domain/identity.js';
+import { createLineMessagingReader } from '../line/messaging.js';
 import { defaultControl } from '../notifications/engine.js';
 import type { PrismaStore } from '../store/prisma.js';
 
@@ -324,9 +329,67 @@ async function main(): Promise<number> {
         console.log(`User ${maskUserId(ident.lineUserId)}: ${r.outcome}. Reopen FLOW from LINE.`);
         return 0;
       }
+      case 'canary-preflight':
+      case 'canary-status': {
+        // EP05 owner-approved canary (read-only; see deployment/canary.ts). JSON on one line.
+        const opt = (name: string) => {
+          const i = args.indexOf(`--${name}`);
+          return i >= 0 ? args[i + 1] : undefined;
+        };
+        const destinationId = (opt('destination') ?? '').toLowerCase();
+        const session = opt('session') ?? '';
+        if (!UUID_RE.test(destinationId) || !/^[a-z0-9-]{3,40}$/.test(session)) {
+          console.error(`Usage: ${command} --destination <uuid> --session <label> ...`);
+          return 2;
+        }
+        const token = env.LINE_CHANNEL_ACCESS_TOKEN || null;
+        const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
+        const now = new Date();
+        if (command === 'canary-preflight') {
+          const cap = Number(opt('cap'));
+          const until = new Date(opt('until') ?? '');
+          if (!Number.isInteger(cap) || cap < 1 || cap > 3 || Number.isNaN(until.getTime())) {
+            console.error('Usage: canary-preflight ... --cap <1-3> --until <iso>');
+            return 2;
+          }
+          const r = await canaryPreflight(store, reader, {
+            destinationId,
+            session,
+            cap,
+            until,
+            now,
+          });
+          console.log(JSON.stringify(r));
+          return r.ok ? 0 : 3;
+        }
+        const since = new Date(opt('since') ?? '');
+        if (Number.isNaN(since.getTime())) {
+          console.error('Usage: canary-status ... --since <iso>');
+          return 2;
+        }
+        const r = await canaryStatus(store, {
+          destinationId,
+          session,
+          since,
+          month: quotaMonthKey(now),
+        });
+        let line: { quotaType: string; limit: number | null; used: number } | string | null = null;
+        if (args.includes('--line')) {
+          if (!reader) line = 'no token';
+          else
+            try {
+              const [q, c] = await Promise.all([reader.getQuota(), reader.getConsumption()]);
+              line = { quotaType: q.type, limit: q.value ?? null, used: c.totalUsage };
+            } catch {
+              line = 'unavailable';
+            }
+        }
+        console.log(JSON.stringify({ ...r, line, at: now.toISOString() }));
+        return 0;
+      }
       default:
         console.error(
-          'Commands: control-status | control-init --confirm | emergency-stop --confirm | deployment-state | import-ep01-owner [--allow-additional-owner] | owners | recent-signins | bootstrap-owner <user-uuid> --confirm | promote-owner <user-uuid> --confirm',
+          'Commands: control-status | control-init --confirm | emergency-stop --confirm | deployment-state | import-ep01-owner [--allow-additional-owner] | owners | recent-signins | bootstrap-owner <user-uuid> --confirm | promote-owner <user-uuid> --confirm | canary-preflight ... | canary-status ...',
         );
         return 2;
     }

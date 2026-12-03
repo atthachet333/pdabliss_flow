@@ -35,6 +35,15 @@ process.stdin.on('end', () => {
     'GATEWAY_PORT',
     'FLOW_OUTBOUND_MODE',
   ];
+  // Non-secret bounded-canary values (EP05 stage 4): expected on a FLOW worker only.
+  const CANARY_KEYS = [
+    'FLOW_LIVE_TEST_APPROVED',
+    'FLOW_LIVE_TEST_SESSION',
+    'FLOW_LIVE_TEST_DESTINATIONS',
+    'FLOW_LIVE_TEST_CAP',
+    'FLOW_LIVE_TEST_UNTIL',
+  ];
+  const CANARY_ENV = new Set(CANARY_KEYS.map((k) => k.toLowerCase()));
   const EXPECTED_ENV = new Set(
     [
       ...['SystemRoot', 'SystemDrive', 'windir', 'PATH', 'Path', 'PATHEXT', 'TEMP', 'TMP'],
@@ -66,14 +75,18 @@ process.stdin.on('end', () => {
       cwd: e.pm_cwd ?? null,
       script: e.pm_exec_path ?? null,
       autostart: e.autostart !== false,
+      autorestart: e.autorestart !== false,
     };
     if (flow) {
       const all = { ...env, ...e };
       row.secretLikeEnvKeys = Object.keys(all).filter(
         (k) => SECRET.test(k) && typeof all[k] === 'string',
       );
+      const worker = /-worker$/.test(p.name);
       row.flowEnv = Object.fromEntries(
-        FLOW_KEYS.filter((k) => env[k] ?? e[k]).map((k) => [k, env[k] ?? e[k]]),
+        [...FLOW_KEYS, ...(worker ? CANARY_KEYS : [])]
+          .filter((k) => env[k] ?? e[k])
+          .map((k) => [k, env[k] ?? e[k]]),
       );
       // Names (never values) of app environment keys outside the expected set: the OS allow-list
       // of deploy/ecosystem.config.cjs and scripts/flow-lib.ps1, the FLOW keys and PM2's own.
@@ -82,6 +95,7 @@ process.stdin.on('end', () => {
       row.envKeysOutsideAllowList = Object.keys(env).filter(
         (k) =>
           !EXPECTED_ENV.has(k.toLowerCase()) &&
+          !(worker && CANARY_ENV.has(k.toLowerCase())) &&
           !/^(pm2_|pm_|unique_id$|prompt$|pwd$)/i.test(k) &&
           k !== p.name,
       );

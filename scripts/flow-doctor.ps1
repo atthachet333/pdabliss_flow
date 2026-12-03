@@ -175,15 +175,20 @@ foreach ($p in $flow) {
 }
 $wk = $pm | Where-Object name -eq "$($cfg.prefix)-worker"
 # An online worker is expected only after the owner-approved DISABLED start (stage 3), evidenced by
-# a passing worker-verify of the same release in the deployment journal. Any other mode is a FAIL:
-# no approved tooling starts it in another mode.
+# a passing worker-verify of the same release in the deployment journal, or as the owner-approved
+# stage 4 canary: LIVE_TEST with the session, release and window of the last passing worker-canary
+# launch, before that window ends. Anything else is a FAIL.
 $wkState = if (-not $pm2Ok) { 'BLOCKED' } elseif (-not $wk -or $wk.status -ne 'online') { 'PASS' } else {
-  $wv = (Get-FlowJournalState)["$Target/worker-verify"]
-  if ($wk.flowEnv.FLOW_OUTBOUND_MODE -ne 'DISABLED') { 'FAIL' }
+  $js = Get-FlowJournalState
+  $wv = $js["$Target/worker-verify"]; $wc = $js["$Target/worker-canary"]
+  if ($wk.flowEnv.FLOW_OUTBOUND_MODE -eq 'LIVE_TEST') {
+    if ($wc -and $wc.status -eq 'PASS' -and $wc.detail.releaseId -eq $wk.flowEnv.FLOW_RELEASE_ID -and $wc.detail.session -eq $wk.flowEnv.FLOW_LIVE_TEST_SESSION -and $wc.detail.until -eq $wk.flowEnv.FLOW_LIVE_TEST_UNTIL -and [datetime]::Parse($wc.detail.until).ToUniversalTime() -gt (Get-Date).ToUniversalTime()) { 'PASS' } else { 'FAIL' }
+  }
+  elseif ($wk.flowEnv.FLOW_OUTBOUND_MODE -ne 'DISABLED') { 'FAIL' }
   elseif ($wv -and $wv.status -eq 'PASS' -and $wv.detail.releaseId -eq $wk.flowEnv.FLOW_RELEASE_ID) { 'PASS' }
   else { 'AWAITING_APPROVAL' }
 }
-C 'worker.state' $wkState $(if ($wk) { "$($wk.status) mode=$($wk.flowEnv.FLOW_OUTBOUND_MODE) release=$($wk.flowEnv.FLOW_RELEASE_ID) restarts=$($wk.restarts)" } else { 'not registered' }) 'not running, or online DISABLED after an approved, verified worker-start of this release' 'Stop with flow-deploy.ps1 -Step worker-stop.' 'M'
+C 'worker.state' $wkState $(if ($wk) { "$($wk.status) mode=$($wk.flowEnv.FLOW_OUTBOUND_MODE) release=$($wk.flowEnv.FLOW_RELEASE_ID) restarts=$($wk.restarts)$(if ($wk.flowEnv.FLOW_LIVE_TEST_SESSION) { " canary=$($wk.flowEnv.FLOW_LIVE_TEST_SESSION) until=$($wk.flowEnv.FLOW_LIVE_TEST_UNTIL)" })" } else { 'not registered' }) 'not running; online DISABLED after a verified worker-start of this release; or the approved canary inside its window' 'Stop with flow-deploy.ps1 -Step worker-canary-end (or worker-stop).' 'M'
 $ls = Get-FlowListeners @($cfg.api, $cfg.gateway)
 $own = @($flow | Where-Object status -eq 'online' | ForEach-Object { $_.pid })
 $foreignL = @($ls | Where-Object { $own -notcontains $_.pid })
