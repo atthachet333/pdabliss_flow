@@ -89,6 +89,10 @@ export const DELIVERY_REASONS = [
   'live-test-window-closed',
   'live-test-cap-reached',
   'production-not-enabled',
+  // EP05 production sending limits (FLOW's own budget and circuit breaker)
+  'production-window-closed',
+  'production-budget-reached',
+  'production-rate-limit',
   // quota
   'quota-exhausted',
   'quota-unavailable',
@@ -113,7 +117,11 @@ export const DELIVERY_REASONS = [
 ] as const;
 export type DeliveryReason = (typeof DELIVERY_REASONS)[number];
 
-/** Outbound execution modes (fail closed). PRODUCTION is a contract only until EP05. */
+/**
+ * Outbound execution modes (fail closed). PRODUCTION (EP05) sends to every authorized private
+ * chat, but only with a target-bound owner approval, an approval expiry, a monthly FLOW budget,
+ * a LINE quota reserve and hourly/daily circuit breakers; groups stay disabled in code.
+ */
 export const OUTBOUND_MODES = ['DISABLED', 'DRY_RUN', 'LIVE_TEST', 'PRODUCTION'] as const;
 export type OutboundMode = (typeof OUTBOUND_MODES)[number];
 
@@ -125,6 +133,20 @@ export const LIVE_TEST_DEFAULT_CAP = 5;
 export const LIVE_TEST_MAX_CAP = 20;
 /** A live-test window can never be opened for longer than this. */
 export const LIVE_TEST_MAX_WINDOW_MS = 12 * 3_600_000;
+
+/**
+ * EP05 PRODUCTION limits. Monthly budget = FLOW's own cap of billable recipient messages per
+ * quota month (≤ the LINE free plan); reserve = LINE quota units never spent; the hourly and daily
+ * limits are circuit breakers: reaching one sets EMERGENCY_STOP (owner review before resume).
+ */
+export const PRODUCTION_LIMITS = {
+  monthlyBudget: { min: 1, max: 300, default: 150 },
+  safetyReserve: { min: 0, max: 150, default: 30 },
+  hourlyLimit: { min: 1, max: 100, default: 20 },
+  dailyLimit: { min: 1, max: 300, default: 60 },
+  /** An approval expires; renewing it is an explicit owner decision. */
+  maxApprovalDays: 120,
+} as const;
 
 /** LINE: a retry key is valid for 24 hours after the first request. FLOW stays well inside. */
 export const RETRY_KEY_VALIDITY_MS = 23 * 3_600_000;
@@ -340,6 +362,9 @@ export const DELIVERY_REASON_LABEL_TH: Partial<Record<DeliveryReason, string>> =
   'dry-run': 'ทดลองคำนวณ ไม่ได้ส่งจริง',
   'not-in-allow-list': 'ไม่อยู่ในรายชื่อทดสอบ',
   'live-test-cap-reached': 'ครบเพดานการทดสอบ',
+  'production-window-closed': 'การอนุมัติส่งจริงหมดอายุ',
+  'production-budget-reached': 'ครบงบข้อความของเดือนนี้',
+  'production-rate-limit': 'ส่งถี่เกินกำหนด — ระบบหยุดฉุกเฉินอัตโนมัติ',
   'quota-exhausted': 'โควตาเดือนนี้หมด',
   'quota-unavailable': 'อ่านโควตาไม่ได้',
   'quota-stale': 'ข้อมูลโควตาไม่เป็นปัจจุบัน',

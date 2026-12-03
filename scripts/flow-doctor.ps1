@@ -180,15 +180,25 @@ $wk = $pm | Where-Object name -eq "$($cfg.prefix)-worker"
 # launch, before that window ends. Anything else is a FAIL.
 $wkState = if (-not $pm2Ok) { 'BLOCKED' } elseif (-not $wk -or $wk.status -ne 'online') { 'PASS' } else {
   $js = Get-FlowJournalState
-  $wv = $js["$Target/worker-verify"]; $wc = $js["$Target/worker-canary"]
-  if ($wk.flowEnv.FLOW_OUTBOUND_MODE -eq 'LIVE_TEST') {
+  $wv = $js["$Target/worker-verify"]; $wc = $js["$Target/worker-canary"]; $wpr = $js["$Target/worker-production"]
+  if ($wk.flowEnv.FLOW_OUTBOUND_MODE -eq 'PRODUCTION') {
+    # EP05 internal beta: only the approved worker-production launch, before its approval expires.
+    if ($Target -eq 'production' -and $wpr -and $wpr.status -eq 'PASS' -and $wpr.detail.releaseId -eq $wk.flowEnv.FLOW_RELEASE_ID -and $wpr.detail.label -eq $wk.flowEnv.FLOW_PRODUCTION_LABEL -and $wpr.detail.until -eq $wk.flowEnv.FLOW_PRODUCTION_UNTIL -and [datetime]::Parse($wpr.detail.until).ToUniversalTime() -gt (Get-Date).ToUniversalTime()) { 'PASS' } else { 'FAIL' }
+  }
+  elseif ($wk.flowEnv.FLOW_OUTBOUND_MODE -eq 'LIVE_TEST') {
     if ($wc -and $wc.status -eq 'PASS' -and $wc.detail.releaseId -eq $wk.flowEnv.FLOW_RELEASE_ID -and $wc.detail.session -eq $wk.flowEnv.FLOW_LIVE_TEST_SESSION -and $wc.detail.until -eq $wk.flowEnv.FLOW_LIVE_TEST_UNTIL -and [datetime]::Parse($wc.detail.until).ToUniversalTime() -gt (Get-Date).ToUniversalTime()) { 'PASS' } else { 'FAIL' }
   }
   elseif ($wk.flowEnv.FLOW_OUTBOUND_MODE -ne 'DISABLED') { 'FAIL' }
   elseif ($wv -and $wv.status -eq 'PASS' -and $wv.detail.releaseId -eq $wk.flowEnv.FLOW_RELEASE_ID) { 'PASS' }
   else { 'AWAITING_APPROVAL' }
 }
-C 'worker.state' $wkState $(if ($wk) { "$($wk.status) mode=$($wk.flowEnv.FLOW_OUTBOUND_MODE) release=$($wk.flowEnv.FLOW_RELEASE_ID) restarts=$($wk.restarts)$(if ($wk.flowEnv.FLOW_LIVE_TEST_SESSION) { " canary=$($wk.flowEnv.FLOW_LIVE_TEST_SESSION) until=$($wk.flowEnv.FLOW_LIVE_TEST_UNTIL)" })" } else { 'not registered' }) 'not running; online DISABLED after a verified worker-start of this release; or the approved canary inside its window' 'Stop with flow-deploy.ps1 -Step worker-canary-end (or worker-stop).' 'M'
+C 'worker.state' $wkState $(if ($wk) { "$($wk.status) mode=$($wk.flowEnv.FLOW_OUTBOUND_MODE) release=$($wk.flowEnv.FLOW_RELEASE_ID) restarts=$($wk.restarts)$(if ($wk.flowEnv.FLOW_LIVE_TEST_SESSION) { " canary=$($wk.flowEnv.FLOW_LIVE_TEST_SESSION) until=$($wk.flowEnv.FLOW_LIVE_TEST_UNTIL)" })$(if ($wk.flowEnv.FLOW_PRODUCTION_LABEL) { " production=$($wk.flowEnv.FLOW_PRODUCTION_LABEL) until=$($wk.flowEnv.FLOW_PRODUCTION_UNTIL)" })" } else { 'not registered' }) 'not running; online DISABLED after a verified worker-start of this release; the approved canary inside its window; or the approved PRODUCTION launch before its expiry' 'Stop with flow-deploy.ps1 -Step worker-canary-end / worker-production-end (or worker-stop).' 'M'
+# Reboot recovery (EP05 internal beta): is the worker in the dump the SYSTEM boot task resurrects?
+$dumpFile = Join-Path $FlowPm2Home 'dump.pm2'
+if ($Target -eq 'production' -and (Test-Path $dumpFile)) {
+  $dw = @((& node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs') --dump $dumpFile) | ConvertFrom-Json | ForEach-Object { $_ }) | Where-Object name -eq "$($cfg.prefix)-worker"
+  C 'worker.persistence' 'INFO' $(if ($dw) { "worker persisted mode=$($dw.mode) label=$($dw.label) secretKeys=$(@($dw.secretLikeEnvKeys).Count)" } else { 'worker not persisted: after a reboot it stays stopped until worker-start' }) 'persisted only after the owner approves worker-persist' 'flow-deploy.ps1 -Step worker-persist -Approval ''Approve worker persistence''' 'M'
+}
 $ls = Get-FlowListeners @($cfg.api, $cfg.gateway)
 $own = @($flow | Where-Object status -eq 'online' | ForEach-Object { $_.pid })
 $foreignL = @($ls | Where-Object { $own -notcontains $_.pid })

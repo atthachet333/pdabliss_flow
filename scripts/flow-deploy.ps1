@@ -28,6 +28,19 @@
                   flight (or the window ends, or the canary worker exits) it runs worker-canary-end
     worker-canary-end    audited server-side emergency-stop, canary worker stopped, worker back to
                   DISABLED (same gates as worker-start). Idempotent; safe at any time.
+    worker-production    (EP05 internal beta, owner-approved, production only) replace the DISABLED
+                  worker with a PRODUCTION worker: -Label <label> -Until <yyyy-MM-dd> -MonthlyBudget <n>
+                  [-SafetyReserve 30] [-HourlyLimit 20] [-DailyLimit 60] -Approval 'Approve production
+                  sending <label> budget <n> until <yyyy-MM-dd>'. Gates: phrase matches, promoted +
+                  verified release, config file DISABLED, clock, flow-admin production-preflight
+                  (control EMERGENCY_STOP, nothing in flight, LINE quota above the reserve). Auto-restart
+                  with back-off; groups never sent. Delivery stays EMERGENCY_STOP: the owner resumes it
+                  from the Owner Console. Any start failure is contained (EMERGENCY_STOP, DISABLED).
+    worker-production-end  audited emergency-stop, worker back to DISABLED. Safe at any time.
+    worker-persist (owner-approved: -Approval 'Approve worker persistence') pm2 save WITH the
+                  online DISABLED or approved PRODUCTION worker (never a canary), so it returns after a
+                  reboot; same unrelated-application check as persist. Re-run after every deploy
+                  (a deploy stops the worker and persist then saves without it).
     stop          stop + delete <prefix>-api / <prefix>-gateway by exact name (rehearsal cleanup /
                   production containment). Never touches other PM2 processes. Never runs pm2 save.
   Production additionally requires -Confirm production for migrate/start/stop.
@@ -43,7 +56,14 @@ param(
   [int]$Cap = 0,
   [int]$WindowMinutes = 0,
   [string]$Destination = '',
-  [string]$Approval = ''
+  [string]$Approval = '',
+  # worker-production only (EP05 internal beta)
+  [string]$Label = '',
+  [string]$Until = '',
+  [int]$MonthlyBudget = 0,
+  [int]$SafetyReserve = 30,
+  [int]$HourlyLimit = 20,
+  [int]$DailyLimit = 60
 )
 
 $ErrorActionPreference = 'Stop'
@@ -138,7 +158,7 @@ function Get-FlowJournalEntries([string]$Phase) {
 }
 # Containment for a canary: stop dispatch first (audited, never resumes), then the canary worker,
 # then the worker back to DISABLED. Safe to run at any time, any number of times.
-function Stop-FlowCanary([string]$Why) {
+function Stop-FlowCanary([string]$Why, [string]$Phase = 'worker-canary-end') {
   $es = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'emergency-stop', '--confirm')
   $es.out | Where-Object { $_ -match '^control ' } | ForEach-Object { Write-Host "   $_" }
   $state = Get-FlowDeploymentState
@@ -150,10 +170,10 @@ function Stop-FlowCanary([string]$Why) {
     if ($state.control.state -ne 'EMERGENCY_STOP') { throw 'control is not EMERGENCY_STOP; the worker stays stopped.' }
     $p = Start-FlowWorker 'DISABLED'
   } catch { Write-Host "   worker not restarted DISABLED: $($_.Exception.Message)" -ForegroundColor Yellow }
-  $ok = [bool]$p -and $p.status -eq 'online' -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'DISABLED' -and -not $p.flowEnv.FLOW_LIVE_TEST_SESSION
-  Add-Check 'worker back to DISABLED' $ok $(if ($p) { "$($p.name)=$($p.status)/r$($p.restarts) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE)" } else { 'stopped' }) 'online DISABLED, no canary values'
+  $ok = [bool]$p -and $p.status -eq 'online' -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'DISABLED' -and -not $p.flowEnv.FLOW_LIVE_TEST_SESSION -and -not $p.flowEnv.FLOW_PRODUCTION_LABEL
+  Add-Check 'worker back to DISABLED' $ok $(if ($p) { "$($p.name)=$($p.status)/r$($p.restarts) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE)" } else { 'stopped' }) 'online DISABLED, no canary or production values'
   $fail = @($results | Where-Object status -eq 'FAIL').Count
-  Write-FlowJournal 'worker-canary-end' $(if ($fail) { 'FAIL' } else { 'PASS' }) $Target @{ releaseId = $manifest.releaseId; reason = $Why; control = $state.control.state; worker = $(if ($p) { $p.flowEnv.FLOW_OUTBOUND_MODE } else { 'stopped' }) }
+  Write-FlowJournal $Phase $(if ($fail) { 'FAIL' } else { 'PASS' }) $Target @{ releaseId = $manifest.releaseId; reason = $Why; control = $state.control.state; worker = $(if ($p) { $p.flowEnv.FLOW_OUTBOUND_MODE } else { 'stopped' }) }
   if ($fail) { throw 'Canary containment incomplete (see FAIL lines). Delivery control was set to EMERGENCY_STOP first.' }
 }
 
@@ -333,7 +353,9 @@ foreach ($s in $Step) {
         if (-not $o) { $diff += "new unrelated process $($p.name)" }
         elseif ($o.status -ne $p.status) { $diff += "$($p.name): dump=$($o.status) now=$($p.status)" }
       }
-      foreach ($o in $saved) { if (-not ($now | Where-Object name -eq $o.name)) { $diff += "$($o.name) is in the dump but not running in PM2" } }
+      # The FLOW worker may be in the dump after an approved worker-persist; this save drops it
+      # (the worker is stopped during a deploy); worker-persist is re-run after worker-start.
+      foreach ($o in $saved) { if ($o.name -ne $wk -and -not ($now | Where-Object name -eq $o.name)) { $diff += "$($o.name) is in the dump but not running in PM2" } }
       if ($diff.Count) {
         Write-FlowJournal 'persist' 'BLOCKED' $Target @{ differences = $diff }
         Write-Host '   pm2 save would change the persisted state of other applications:' -ForegroundColor Yellow
@@ -383,10 +405,15 @@ foreach ($s in $Step) {
       $pm = Get-FlowPm2
       $p = $pm | Where-Object name -eq $wk
       Add-Check "$wk online from release" ([bool]$p -and $p.status -eq 'online' -and $p.cwd -eq $Release -and $p.restarts -eq 0) $(if ($p) { "$($p.status) restarts=$($p.restarts) release=$($p.flowEnv.FLOW_RELEASE_ID)" } else { 'absent' }) 'online, 0 restarts, this release'
-      Add-Check "$wk env hygiene + mode" ([bool]$p -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0 -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'DISABLED') $(if ($p) { "mode=$($p.flowEnv.FLOW_OUTBOUND_MODE) secretKeys=$(@($p.secretLikeEnvKeys).Count) outsideAllowList=$(@($p.envKeysOutsideAllowList).Count)" } else { 'absent' }) 'DISABLED, clean environment'
+      # PRODUCTION is accepted only as the approved worker-production launch of this release.
+      $wp = (Get-FlowJournalState)["$Target/worker-production"]
+      $wMode = if ($p) { $p.flowEnv.FLOW_OUTBOUND_MODE } else { '' }
+      $prodOk = $wMode -eq 'PRODUCTION' -and $wp -and $wp.status -eq 'PASS' -and $wp.detail.releaseId -eq $manifest.releaseId -and $wp.detail.label -eq $p.flowEnv.FLOW_PRODUCTION_LABEL -and $wp.detail.until -eq $p.flowEnv.FLOW_PRODUCTION_UNTIL
+      Add-Check "$wk env hygiene + mode" ([bool]$p -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0 -and ($wMode -eq 'DISABLED' -or $prodOk)) $(if ($p) { "mode=$wMode secretKeys=$(@($p.secretLikeEnvKeys).Count) outsideAllowList=$(@($p.envKeysOutsideAllowList).Count)" } else { 'absent' }) 'DISABLED (or the approved PRODUCTION launch), clean environment'
       $wlog = Join-Path $FlowLogs "$wk-out.log"
       $started = if (Test-Path $wlog) { Get-Content $wlog -Tail 200 | Where-Object { $_ -match 'FLOW worker started' } | Select-Object -Last 1 } else { $null }
-      Add-Check 'worker start-up log' ($started -match '"mode":"DISABLED"' -and $started -match '"liveTest":null') $(if ($started) { 'started, mode DISABLED, no live test' } else { 'no start line' }) 'mode DISABLED, liveTest null'
+      $logOk = if ($wMode -eq 'PRODUCTION') { $started -match '"mode":"PRODUCTION"' -and $started -match '"liveTest":null' -and $started -match ('"label":"' + $p.flowEnv.FLOW_PRODUCTION_LABEL + '"') } else { $started -match '"mode":"DISABLED"' -and $started -match '"liveTest":null' }
+      Add-Check 'worker start-up log' $logOk $(if ($started) { "started, mode $wMode, no live test" } else { 'no start line' }) ('mode ' + $wMode + ', liveTest null')
       $werr = Join-Path $FlowLogs "$wk-error.log"
       # Only lines written since this worker process started (earlier runs append to the same log).
       $since = if ($p -and $p.uptimeMs) { (Get-Date).ToUniversalTime().AddMilliseconds(-$p.uptimeMs - 5000) } else { [datetime]::MinValue }
@@ -394,7 +421,8 @@ foreach ($s in $Step) {
       Add-Check 'worker errors' ($errLines.Count -eq 0) "$($errLines.Count) warning/error line(s)" 'none'
       $st = Invoke-FlowNode @('apps/api/dist/cli/flow-admin.js', 'deployment-state')
       $json = ($st.out | Where-Object { $_ -match '^\{' } | Select-Object -Last 1) | ConvertFrom-Json
-      Add-Check 'database control state' ($json.control.state -eq 'EMERGENCY_STOP') "control=$($json.control.state) deliveries=$(($json.deliveries | ConvertTo-Json -Compress))" 'EMERGENCY_STOP'
+      # In PRODUCTION the owner may have resumed delivery; otherwise it must be EMERGENCY_STOP.
+      Add-Check 'database control state' ($json.control.state -eq 'EMERGENCY_STOP' -or ($wMode -eq 'PRODUCTION' -and $json.control.state -in 'RUNNING', 'PAUSED')) "control=$($json.control.state) deliveries=$(($json.deliveries | ConvertTo-Json -Compress))" $(if ($wMode -eq 'PRODUCTION') { 'any owner-set state' } else { 'EMERGENCY_STOP' })
       foreach ($n in $api, $gw) { $q = $pm | Where-Object name -eq $n; if ($q) { Add-Check "$n unaffected" ($q.status -eq 'online') "$($q.status)/r$($q.restarts)" 'online' } }
       $fail = @($results | Where-Object status -eq 'FAIL').Count
       $ev = Save-FlowEvidence "worker-verify-$Target" ([ordered]@{ target = $Target; releaseId = $manifest.releaseId; at = (Get-Date).ToString('o'); checks = $results })
@@ -504,6 +532,116 @@ foreach ($s in $Step) {
     'worker-canary-end' {
       Require-Confirm
       Stop-FlowCanary 'manual end'
+    }
+    'worker-production' {
+      # EP05 internal beta: owner-approved PRODUCTION worker (production target only).
+      Require-Confirm
+      if ($Target -ne 'production') { throw 'worker-production exists only for the production target.' }
+      $expected = "Approve production sending $Label budget $MonthlyBudget until $Until"
+      $phrase = ($Approval -replace '\s+', ' ').Trim()
+      $untilUtc = $null
+      try { $untilUtc = [datetimeoffset]::ParseExact("$Until 23:59:59 +07:00", 'yyyy-MM-dd HH:mm:ss zzz', [Globalization.CultureInfo]::InvariantCulture).UtcDateTime } catch { $untilUtc = $null }
+      $days = if ($untilUtc) { ($untilUtc - (Get-Date).ToUniversalTime()).TotalDays } else { -1 }
+      $okArgs = $Label -cmatch '^[a-z0-9-]{3,24}$' -and $MonthlyBudget -ge 1 -and $MonthlyBudget -le 300 -and $SafetyReserve -ge 0 -and $SafetyReserve -le 150 -and ($MonthlyBudget + $SafetyReserve) -le 300 -and $HourlyLimit -ge 1 -and $HourlyLimit -le $DailyLimit -and $DailyLimit -le $MonthlyBudget -and $days -gt 0 -and $days -le 120
+      Add-Check 'production parameters' $okArgs "label=$Label until=$Until ($([math]::Round($days,1)) days) budget=$MonthlyBudget reserve=$SafetyReserve hourly=$HourlyLimit daily=$DailyLimit" 'label [a-z0-9-]{3,24}; until within 120 days; 1 <= hourly <= daily <= budget; budget + reserve <= 300'
+      Add-Check 'owner approval phrase' ($phrase -ceq $expected) "'$phrase'" "'$expected'"
+      $cur = Join-Path $FlowRoot 'CURRENT_RELEASE.txt'
+      $curRel = if (Test-Path $cur) { (Get-Content $cur -TotalCount 1).Trim() } else { '' }
+      $v = (Get-FlowJournalState)['production/verify']
+      Add-Check 'promoted + verified release' ($curRel -eq $Release -and $v -and $v.status -eq 'PASS' -and $v.detail.releaseId -eq $manifest.releaseId) "current=$(Split-Path $curRel -Leaf) verify=$($v.status)/$($v.detail.releaseId)" $manifest.releaseId
+      $mode = (@(Get-Content -LiteralPath $envFile) | Where-Object { $_ -match '^\s*FLOW_OUTBOUND_MODE\s*=' } | Select-Object -Last 1) -replace '^\s*FLOW_OUTBOUND_MODE\s*=\s*', ''
+      Add-Check 'configuration file mode' (-not $mode -or $mode.Trim() -eq 'DISABLED') "FLOW_OUTBOUND_MODE=$mode" 'DISABLED (the production values come only from this step)'
+      $pm = Get-FlowPm2
+      foreach ($n in $api, $gw) { $q = $pm | Where-Object name -eq $n; Add-Check "$n online" ([bool]$q -and $q.status -eq 'online' -and $q.cwd -eq $Release) $(if ($q) { "$($q.status) release=$($q.flowEnv.FLOW_RELEASE_ID)" } else { 'absent' }) 'online from this release' }
+      $p = $pm | Where-Object name -eq $wk
+      Add-Check 'current worker' (-not $p -or ($p.cwd -like "$FlowReleases\*" -and $p.flowEnv.FLOW_OUTBOUND_MODE -in 'DISABLED', 'PRODUCTION')) $(if ($p) { "$($p.status) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE)" } else { 'not registered' }) 'absent, DISABLED or an earlier PRODUCTION launch (never a canary)'
+      $clockOk = $true; $off = $null
+      try { $off = Assert-FlowClock } catch { $clockOk = $false }
+      Add-Check 'clock' $clockOk "max |offset| $(if ($null -ne $off) { [math]::Round($off, 3) } else { 'n/a' }) s" '< 1 s, W32Time running'
+      if (@($results | Where-Object status -eq 'FAIL').Count) {
+        Write-FlowJournal 'worker-production' 'BLOCKED' $Target @{ releaseId = $manifest.releaseId; label = $Label; failed = @($results | Where-Object status -eq 'FAIL' | ForEach-Object { $_.check }) }
+        throw 'PRODUCTION refused before any change (see FAIL lines).'
+      }
+      $pf = Invoke-FlowAdminJson @('production-preflight', '--budget', "$MonthlyBudget", '--reserve', "$SafetyReserve")
+      $j = $pf.json
+      $pfText = if ($j) { "control=$($j.control) privateActive=$($j.destinations.privateActive) groupActive=$($j.destinations.groupActive) inFlight=$($j.deliveries.inFlight) LINE=$($j.line.used)/$($j.line.limit) forecast7d=$($j.forecast.privateMessages) busiestDay=$($j.forecast.busiestDay) problems=[$($j.problems -join '; ')] warnings=[$($j.warnings -join '; ')]" } else { "exit $($pf.code)" }
+      Add-Check 'production preflight (database + LINE)' ($pf.code -eq 0 -and $j -and $j.ok) $pfText 'all gates pass'
+      if (-not ($pf.code -eq 0 -and $j -and $j.ok)) {
+        Write-FlowJournal 'worker-production' 'BLOCKED' $Target @{ releaseId = $manifest.releaseId; label = $Label; problems = $(if ($j) { $j.problems } else { @("exit $($pf.code)") }) }
+        throw 'PRODUCTION refused by the preflight (nothing changed).'
+      }
+      Stop-FlowWorker
+      $untilIso = $untilUtc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+      $prodEnv = @{
+        FLOW_PRODUCTION_APPROVED       = "owner-approved:production:$Label"
+        FLOW_PRODUCTION_LABEL          = $Label
+        FLOW_PRODUCTION_UNTIL          = $untilIso
+        FLOW_PRODUCTION_MONTHLY_BUDGET = "$MonthlyBudget"
+        FLOW_PRODUCTION_SAFETY_RESERVE = "$SafetyReserve"
+        FLOW_PRODUCTION_HOURLY_LIMIT   = "$HourlyLimit"
+        FLOW_PRODUCTION_DAILY_LIMIT    = "$DailyLimit"
+      }
+      $p = $null
+      try { $p = Start-FlowWorker 'PRODUCTION' $prodEnv } catch { Write-Host "   $($_.Exception.Message)" -ForegroundColor Yellow }
+      $wlog = Join-Path $FlowLogs "$wk-out.log"
+      $started = if (Test-Path $wlog) { Get-Content $wlog -Tail 100 | Where-Object { $_ -match 'FLOW worker started' } | Select-Object -Last 1 } else { $null }
+      $liveOk = [bool]$p -and $p.status -eq 'online' -and $p.restarts -eq 0 -and $p.autorestart -and $p.flowEnv.FLOW_OUTBOUND_MODE -eq 'PRODUCTION' -and $p.flowEnv.FLOW_PRODUCTION_LABEL -eq $Label -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0 -and $started -match '"mode":"PRODUCTION"' -and $started -match ('"label":"' + $Label + '"') -and $started -match ('"monthlyBudget":' + $MonthlyBudget + ',')
+      Add-Check 'production worker online' $liveOk $(if ($p) { "$($p.status)/r$($p.restarts) autorestart=$($p.autorestart) mode=$($p.flowEnv.FLOW_OUTBOUND_MODE) label=$($p.flowEnv.FLOW_PRODUCTION_LABEL) until=$($p.flowEnv.FLOW_PRODUCTION_UNTIL) log=$([bool]$started)" } else { 'not online (worker refused to start or exited)' }) "online PRODUCTION, auto-restart, label $Label"
+      $after = Get-FlowDeploymentState
+      Add-Check 'delivery control unchanged' ($after.control.state -eq 'EMERGENCY_STOP') "control=$($after.control.state)" 'EMERGENCY_STOP (only the owner resumes it)'
+      if (-not $liveOk -or $after.control.state -ne 'EMERGENCY_STOP') {
+        Write-FlowJournal 'worker-production' 'FAIL' $Target @{ releaseId = $manifest.releaseId; label = $Label; until = $untilIso }
+        $werr = Join-Path $FlowLogs "$wk-error.log"
+        if (Test-Path $werr) { Write-Host '   last worker error lines:'; Get-Content $werr -Tail 5 | ForEach-Object { Write-Host "     $_" } }
+        Stop-FlowCanary 'production start failed' 'worker-production-end'
+        throw 'PRODUCTION worker did not start as approved; contained (EMERGENCY_STOP, worker DISABLED).'
+      }
+      $ev = Save-FlowEvidence "worker-production-$Target" ([ordered]@{ target = $Target; releaseId = $manifest.releaseId; label = $Label; until = $untilIso; monthlyBudget = $MonthlyBudget; safetyReserve = $SafetyReserve; hourlyLimit = $HourlyLimit; dailyLimit = $DailyLimit; approval = $phrase; preflight = $j; checks = $results })
+      Write-FlowJournal 'worker-production' 'PASS' $Target @{ releaseId = $manifest.releaseId; label = $Label; until = $untilIso; monthlyBudget = $MonthlyBudget; safetyReserve = $SafetyReserve; hourlyLimit = $HourlyLimit; dailyLimit = $DailyLimit; evidence = $ev }
+      Write-Host "   PRODUCTION worker ready (approval until $untilIso). Delivery is still EMERGENCY_STOP: the owner resumes it from the Owner Console." -ForegroundColor Green
+    }
+    'worker-production-end' {
+      Require-Confirm
+      Stop-FlowCanary 'production end' 'worker-production-end'
+    }
+    'worker-persist' {
+      # Startup persistence of the worker (reboot recovery). Owner-approved; never a canary.
+      Require-Confirm
+      if ($Target -ne 'production') { throw 'worker-persist exists only for the production target.' }
+      $phrase = ($Approval -replace '\s+', ' ').Trim()
+      Add-Check 'owner approval phrase' ($phrase -ceq 'Approve worker persistence') "'$phrase'" "'Approve worker persistence'"
+      $now = Get-FlowPm2
+      $p = $now | Where-Object name -eq $wk
+      $js = Get-FlowJournalState
+      $wp = $js['production/worker-production']
+      $wv = $js['production/worker-verify']
+      $wMode = if ($p) { $p.flowEnv.FLOW_OUTBOUND_MODE } else { '' }
+      $modeOk = ($wMode -eq 'DISABLED' -and $wv -and $wv.status -eq 'PASS' -and $wv.detail.releaseId -eq $p.flowEnv.FLOW_RELEASE_ID) -or ($wMode -eq 'PRODUCTION' -and $wp -and $wp.status -eq 'PASS' -and $wp.detail.label -eq $p.flowEnv.FLOW_PRODUCTION_LABEL -and $wp.detail.until -eq $p.flowEnv.FLOW_PRODUCTION_UNTIL -and $wp.detail.releaseId -eq $p.flowEnv.FLOW_RELEASE_ID)
+      Add-Check 'worker to persist' ([bool]$p -and $p.status -eq 'online' -and $p.cwd -eq $Release -and $p.autorestart -and $modeOk -and @($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0) $(if ($p) { "$($p.status) mode=$wMode release=$($p.flowEnv.FLOW_RELEASE_ID) autorestart=$($p.autorestart)" } else { 'absent' }) 'online from this release, verified DISABLED or approved PRODUCTION (never LIVE_TEST), clean env'
+      $dump = Join-Path $FlowPm2Home 'dump.pm2'
+      $saved = if (Test-Path $dump) { @((& node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs') --dump $dump) | ConvertFrom-Json | ForEach-Object { $_ }) } else { @() }
+      $diff = @()
+      foreach ($q in $now) {
+        if ($q.name -in $api, $gw, $wk) { continue }
+        $o = $saved | Where-Object name -eq $q.name
+        if (-not $o) { $diff += "new unrelated process $($q.name)" } elseif ($o.status -ne $q.status) { $diff += "$($q.name): dump=$($o.status) now=$($q.status)" }
+      }
+      foreach ($o in $saved) { if ($o.name -notin $api, $gw, $wk -and -not ($now | Where-Object name -eq $o.name)) { $diff += "$($o.name) is in the dump but not running in PM2" } }
+      Add-Check 'unrelated applications unchanged' ($diff.Count -eq 0) $(if ($diff.Count) { $diff -join '; ' } else { 'no difference' }) 'pm2 save changes only FLOW entries'
+      if (@($results | Where-Object status -eq 'FAIL').Count) {
+        Write-FlowJournal 'worker-persist' 'BLOCKED' $Target @{ failed = @($results | Where-Object status -eq 'FAIL' | ForEach-Object { $_.check }) }
+        throw 'Worker persistence refused (nothing changed).'
+      }
+      Copy-Item -LiteralPath $dump -Destination "$dump.flow-ep05-$(Get-Date -Format 'yyyyMMdd-HHmmss').bak"
+      $r = Invoke-FlowPm2Mutation 'save (with worker)' @('save')
+      if ($r.code -ne 0) { throw 'pm2 save failed' }
+      $after = @((& node (Join-Path $FlowScriptDir 'flow-pm2-list.mjs') --dump $dump) | ConvertFrom-Json | ForEach-Object { $_ })
+      $w = $after | Where-Object name -eq $wk
+      $flowSecret = @($after | Where-Object { $_.name -like 'flow-*' } | ForEach-Object { @($_.secretLikeEnvKeys) }).Count
+      $ok = (@($after.name) -contains $api) -and (@($after.name) -contains $gw) -and [bool]$w -and $w.mode -eq $wMode -and $flowSecret -eq 0
+      Add-Check 'PM2 persistence (worker)' $ok "dump contains $($after.Count) apps incl. $api, $gw, $wk mode=$($w.mode) label=$($w.label) secretKeys=$flowSecret" "api, gateway and the $wMode worker persisted, no secrets"
+      Write-FlowJournal 'worker-persist' $(if ($ok) { 'PASS' } else { 'FAIL' }) $Target @{ releaseId = $manifest.releaseId; mode = $wMode; label = $p.flowEnv.FLOW_PRODUCTION_LABEL; apps = $after.Count }
+      if (-not $ok) { exit 1 }
     }
     default { throw "Unknown step: $s" }
   }

@@ -67,10 +67,8 @@ describe('EP05 PM2 definition: worker launch modes', () => {
     const ignored = load({ ...canary(), FLOW_PM2_START_WORKER: 'DISABLED' });
     assert.equal(ignored.apps['flow-worker'].env.FLOW_OUTBOUND_MODE, 'DISABLED');
     assert.equal(ignored.apps['flow-worker'].env.FLOW_LIVE_TEST_APPROVED, undefined);
-    assert.equal(
-      load({ FLOW_PM2_START_WORKER: 'PRODUCTION' }).apps['flow-worker'].autostart,
-      false,
-    );
+    // A PRODUCTION launch without the complete approval throws: nothing starts.
+    assert.equal(load({ FLOW_PM2_START_WORKER: 'PRODUCTION' }).ok, false);
   });
 
   it('an approved canary launch gives the worker exactly the five values, no auto-restart', () => {
@@ -108,5 +106,54 @@ describe('EP05 PM2 definition: worker launch modes', () => {
     assert.equal(load(canary(), 'rehearsal').ok, false);
     const reh = load(canary('owner-canary-1', 'rehearsal'), 'rehearsal');
     assert.equal(reh.apps['flow-reh-worker'].env.FLOW_OUTBOUND_MODE, 'LIVE_TEST');
+  });
+});
+
+const production = (label = 'internal-beta-1') => ({
+  FLOW_PM2_START_WORKER: 'PRODUCTION',
+  FLOW_PRODUCTION_APPROVED: `owner-approved:production:${label}`,
+  FLOW_PRODUCTION_LABEL: label,
+  FLOW_PRODUCTION_UNTIL: '2026-12-20T00:00:00.000Z',
+  FLOW_PRODUCTION_MONTHLY_BUDGET: '100',
+  FLOW_PRODUCTION_SAFETY_RESERVE: '30',
+  FLOW_PRODUCTION_HOURLY_LIMIT: '15',
+  FLOW_PRODUCTION_DAILY_LIMIT: '40',
+});
+
+describe('EP05 PM2 definition: PRODUCTION launch (internal beta)', () => {
+  it('an approved PRODUCTION launch gives the worker the seven values and auto-restart with back-off', () => {
+    const r = load(production());
+    assert.ok(r.ok, r.error);
+    const w = r.apps['flow-worker'];
+    assert.equal(w.autostart, true);
+    assert.equal(w.autorestart, true);
+    assert.equal(w.exp_backoff_restart_delay, 5000);
+    assert.equal(w.env.FLOW_OUTBOUND_MODE, 'PRODUCTION');
+    assert.equal(w.env.FLOW_PRODUCTION_MONTHLY_BUDGET, '100');
+    assert.equal(w.env.FLOW_LIVE_TEST_APPROVED, undefined);
+    for (const n of ['flow-api', 'flow-gateway']) {
+      assert.equal(r.apps[n].env.FLOW_OUTBOUND_MODE, undefined);
+      assert.equal(r.apps[n].env.FLOW_PRODUCTION_APPROVED, undefined);
+    }
+    // Production values in the shell are ignored unless the launch is PRODUCTION.
+    const d = load({ ...production(), FLOW_PM2_START_WORKER: 'DISABLED' });
+    assert.equal(d.apps['flow-worker'].env.FLOW_OUTBOUND_MODE, 'DISABLED');
+    assert.equal(d.apps['flow-worker'].env.FLOW_PRODUCTION_APPROVED, undefined);
+  });
+
+  it('refuses an incomplete or mismatched approval, and any non-production target', () => {
+    const cases = [
+      { ...production(), FLOW_PRODUCTION_APPROVED: 'owner-approved' },
+      { ...production(), FLOW_PRODUCTION_APPROVED: 'owner-approved:rehearsal:internal-beta-1' },
+      { ...production(), FLOW_PRODUCTION_LABEL: 'Bad Label' },
+      { ...production(), FLOW_PRODUCTION_UNTIL: '' },
+      { ...production(), FLOW_PRODUCTION_DAILY_LIMIT: '' },
+    ];
+    for (const c of cases) {
+      const r = load(c);
+      assert.equal(r.ok, false, JSON.stringify(c));
+      assert.match(r.error, /complete production-bound owner approval/);
+    }
+    assert.equal(load(production(), 'rehearsal').ok, false, 'never on rehearsal');
   });
 });

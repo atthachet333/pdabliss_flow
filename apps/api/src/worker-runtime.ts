@@ -1,7 +1,7 @@
 /**
  * Worker runtime factory (EP03), imported by apps/worker as `@flow/api/worker-runtime`.
- * It wires the guarded MariaDB store, the notification engine and — ONLY in LIVE_TEST — the
- * outbound push client. The worker process owns the loop, signals and heartbeat cadence.
+ * It wires the guarded MariaDB store, the notification engine and — ONLY in LIVE_TEST or an
+ * owner-approved PRODUCTION policy (EP05) — the outbound push client. The worker process owns the loop, signals and heartbeat cadence.
  */
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
@@ -22,6 +22,7 @@ import {
   type EngineLog,
   type LiveTestConfig,
   NotificationEngine,
+  type ProductionConfig,
   type TickResult,
 } from './notifications/engine.js';
 import type { HeartbeatRow, Store } from './store/types.js';
@@ -34,6 +35,8 @@ export interface WorkerSettings {
   pollMs: number;
   batchSize: number;
   liveTest: LiveTestConfig | null;
+  /** EP05: owner-approved PRODUCTION policy (null in every other mode). */
+  production?: ProductionConfig | null;
   assetBaseUrl: string | null;
 }
 
@@ -82,11 +85,14 @@ export async function createWorkerRuntime(
   log: EngineLog,
 ): Promise<WorkerRuntime> {
   if (!env.DATABASE_URL) throw new Error('DATABASE_URL is not configured');
-  if (settings.mode === 'LIVE_TEST' && (env.NODE_ENV === 'test' || env.FLOW_DB_PURPOSE === 'test'))
-    throw new Error('LIVE_TEST transport is disabled for test database environments');
+  const sends = settings.mode === 'LIVE_TEST' || settings.mode === 'PRODUCTION';
+  if (sends && (env.NODE_ENV === 'test' || env.FLOW_DB_PURPOSE === 'test'))
+    throw new Error(`${settings.mode} transport is disabled for test database environments`);
   const token = env.LINE_CHANNEL_ACCESS_TOKEN ?? null;
   if (settings.mode === 'LIVE_TEST' && (!token || !settings.liveTest))
     throw new Error('LIVE_TEST requires a LINE channel token and approved settings');
+  if (settings.mode === 'PRODUCTION' && (!token || !settings.production))
+    throw new Error('PRODUCTION requires a LINE channel token and an approved production policy');
   let opened;
   try {
     opened = await openRuntimeStore({
@@ -102,6 +108,15 @@ export async function createWorkerRuntime(
   }
   if (!opened) throw new Error('DATABASE_URL is not configured');
   const store = opened.store;
+  // PRODUCTION sending exists only on the production deployment target (never development,
+  // test or rehearsal databases).
+  if (
+    settings.mode === 'PRODUCTION' &&
+    !(opened.target.kind === 'deployment' && opened.target.policy.target === 'production')
+  ) {
+    await store.close().catch(() => undefined);
+    throw new Error('PRODUCTION sending is only allowed on the production deployment target');
+  }
   if (opened.target.kind === 'deployment' && settings.mode === 'LIVE_TEST' && settings.liveTest) {
     try {
       await assertCanaryDestinations(store, settings.liveTest.allowList);
@@ -112,7 +127,7 @@ export async function createWorkerRuntime(
   }
   const dispatchClock = new DispatchClock();
   const reader =
-    settings.mode === 'LIVE_TEST' && token
+    sends && token
       ? createLineMessagingReader({
           accessToken: token,
           async quotaFetch(input, init) {
@@ -131,8 +146,7 @@ export async function createWorkerRuntime(
           },
         })
       : null;
-  const pusher =
-    settings.mode === 'LIVE_TEST' && token ? createLinePushClient({ accessToken: token }) : null;
+  const pusher = sends && token ? createLinePushClient({ accessToken: token }) : null;
   const workerId = `${hostname().slice(0, 24)}-${process.pid}-${randomUUID().slice(0, 8)}`;
   const clock = () => new Date();
   const publicBase = env.PUBLIC_BASE_URL?.startsWith('https://') ? env.PUBLIC_BASE_URL : null;
@@ -151,6 +165,7 @@ export async function createWorkerRuntime(
       workerId,
       mode: settings.mode,
       liveTest: settings.liveTest,
+      production: settings.mode === 'PRODUCTION' ? (settings.production ?? null) : null,
       batchSize: settings.batchSize,
       liffId: env.LINE_LIFF_ID ?? null,
       linkBase: publicBase ?? DEFAULT_ENGINE_CONFIG.linkBase,
@@ -181,11 +196,11 @@ export async function createWorkerRuntime(
       lastReconcileAt: engine.lastReconcileAt,
       lastProviderSuccessAt: engine.lastProviderSuccessAt,
       lastErrorClass,
-      liveTestCap: settings.liveTest?.cap ?? null,
-      liveTestUntil: settings.liveTest?.until ?? null,
-      liveSession: settings.liveTest?.session ?? null,
+      liveTestCap: settings.liveTest?.cap ?? settings.production?.monthlyBudget ?? null,
+      liveTestUntil: settings.liveTest?.until ?? settings.production?.until ?? null,
+      liveSession: settings.liveTest?.session ?? settings.production?.label ?? null,
       allowListSize: settings.liveTest?.allowList.size ?? null,
-      clockStatus: settings.mode === 'LIVE_TEST' ? health.status : null,
+      clockStatus: sends ? health.status : null,
       clockCheckedAt: health.checkedAt,
       clockOffsetMs:
         health.offsetMs !== null && Math.abs(health.offsetMs) <= 2_147_483_647
@@ -217,7 +232,7 @@ export async function createWorkerRuntime(
     heartbeat: beat,
     extendSeries: () => series.extendAll(),
     async refreshQuota() {
-      if (settings.mode !== 'LIVE_TEST') return 'skipped';
+      if (!sends) return 'skipped';
       dispatchClock.beginRefresh();
       let result: 'ok' | 'unavailable' = 'unavailable';
       try {

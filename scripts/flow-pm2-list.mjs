@@ -9,12 +9,26 @@
  */
 import { readFileSync } from 'node:fs';
 
-// `--dump <path>`: names and statuses saved in a PM2 dump file (no environment values).
+// `--dump <path>`: names and statuses saved in a PM2 dump file (no environment values). For FLOW
+// entries also the saved outbound mode and the NAMES of any secret-looking keys (expected: none).
 const dumpAt = process.argv.indexOf('--dump');
 if (dumpAt > 0) {
   let text = readFileSync(process.argv[dumpAt + 1], 'utf8');
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-  const saved = JSON.parse(text).map((p) => ({ name: p.name, status: p.status ?? null }));
+  const SECRET_KEY =
+    /(SECRET|TOKEN|PASSWORD|PASSWD|DATABASE_URL|_KEY$|^KEY$|CREDENTIAL|ACCESS_KEY)/i;
+  const saved = JSON.parse(text).map((p) => {
+    const row = { name: p.name, status: p.status ?? null };
+    if (/^flow-/.test(p.name ?? '')) {
+      const all = { ...(p.env ?? {}), ...p };
+      row.mode = all.FLOW_OUTBOUND_MODE ?? null;
+      row.label = all.FLOW_PRODUCTION_LABEL ?? null;
+      row.secretLikeEnvKeys = Object.keys(all).filter(
+        (k) => SECRET_KEY.test(k) && typeof all[k] === 'string',
+      );
+    }
+    return row;
+  });
   process.stdout.write(`${JSON.stringify(saved)}\n`);
   process.exit(0);
 }
@@ -42,6 +56,14 @@ process.stdin.on('end', () => {
     'FLOW_LIVE_TEST_DESTINATIONS',
     'FLOW_LIVE_TEST_CAP',
     'FLOW_LIVE_TEST_UNTIL',
+    // Non-secret production-approval values (EP05 internal beta): FLOW worker only.
+    'FLOW_PRODUCTION_APPROVED',
+    'FLOW_PRODUCTION_LABEL',
+    'FLOW_PRODUCTION_UNTIL',
+    'FLOW_PRODUCTION_MONTHLY_BUDGET',
+    'FLOW_PRODUCTION_SAFETY_RESERVE',
+    'FLOW_PRODUCTION_HOURLY_LIMIT',
+    'FLOW_PRODUCTION_DAILY_LIMIT',
   ];
   const CANARY_ENV = new Set(CANARY_KEYS.map((k) => k.toLowerCase()));
   const EXPECTED_ENV = new Set(

@@ -5,7 +5,8 @@
  *   node apps/worker/dist/index.js --once     one tick (smoke test), then exit
  *
  * - No listening port. Talks to MariaDB (guarded: pdabliss_flow_dev, or _test under
- *   NODE_ENV=test + FLOW_DB_PURPOSE=test) and, ONLY in LIVE_TEST, to the LINE push API.
+ *   NODE_ENV=test + FLOW_DB_PURPOSE=test) and, ONLY in LIVE_TEST or an owner-approved
+ *   PRODUCTION policy (EP05), to the LINE push API.
  * - Default outbound mode is DISABLED: due reminders are recorded as "not sent (outbound
  *   disabled)" and nothing leaves the computer.
  * - Poll loop with a fixed interval (no busy loop), heartbeat every tick, quota refresh every
@@ -52,6 +53,7 @@ export async function main(argv: string[]): Promise<number> {
         pollMs: config.pollMs,
         batchSize: config.batchSize,
         liveTest: config.liveTest,
+        production: config.production,
         assetBaseUrl: config.assetBaseUrl,
       },
       { info: (o, m) => log('info', m, o), warn: (o, m) => log('warn', m, o) },
@@ -70,6 +72,16 @@ export async function main(argv: string[]): Promise<number> {
           cap: config.liveTest.cap,
           until: config.liveTest.until.toISOString(),
           destinations: config.liveTest.allowList.size,
+        }
+      : null,
+    production: config.production
+      ? {
+          label: config.production.label,
+          until: config.production.until.toISOString(),
+          monthlyBudget: config.production.monthlyBudget,
+          safetyReserve: config.production.safetyReserve,
+          hourlyLimit: config.production.hourlyLimit,
+          dailyLimit: config.production.dailyLimit,
         }
       : null,
   });

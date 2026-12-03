@@ -111,7 +111,7 @@ export async function world(makeStore: StoreFactory) {
       {
         store,
         clock: () => new Date(h.clock.t),
-        pusher: mode === 'LIVE_TEST' ? pusher : null,
+        pusher: mode === 'LIVE_TEST' || mode === 'PRODUCTION' ? pusher : null,
         reader,
         random: () => 0.5,
         ...extraDeps,
@@ -128,6 +128,17 @@ export async function world(makeStore: StoreFactory) {
                 cap: 5,
                 until: new Date(Date.UTC(2026, 11, 31)),
                 allowList: new Set([mine, group.id]),
+              }
+            : null,
+        production:
+          mode === 'PRODUCTION'
+            ? {
+                label: 'internal-beta',
+                until: new Date(Date.UTC(2026, 11, 31)),
+                monthlyBudget: 150,
+                safetyReserve: 30,
+                hourlyLimit: 20,
+                dailyLimit: 60,
               }
             : null,
         ...extra,
@@ -1269,6 +1280,168 @@ export function defineEp03(
           await w.h.close();
         }
       });
+  });
+  defineEp05Production(name, makeStore);
+}
+
+/**
+ * EP05 PRODUCTION sending policy: no allow-list (normal authorization decides), private chats
+ * only, monthly FLOW budget per quota month, LINE quota reserve, approval expiry, and circuit
+ * breakers that set EMERGENCY_STOP (hourly/daily limit, uncertain state, repeated failures).
+ */
+function defineEp05Production(name: string, makeStore: StoreFactory) {
+  type W = Awaited<ReturnType<typeof world>>;
+  const prod = (w: W, p: Record<string, unknown> = {}, extraDeps = {}) =>
+    w.engine(
+      'PRODUCTION',
+      {
+        production: {
+          label: 'internal-beta',
+          until: new Date(Date.UTC(2026, 11, 31)),
+          monthlyBudget: 150,
+          safetyReserve: 30,
+          hourlyLimit: 20,
+          dailyLimit: 60,
+          ...p,
+        },
+      },
+      w.s,
+      'prod-1',
+      extraDeps,
+    );
+  const control = async (w: W) => (await w.s.getControl())?.state ?? 'RUNNING';
+
+  describe(`EP05 PRODUCTION sending policy (${name})`, () => {
+    it('sends an authorized private reminder once, without an allow-list, under the monthly session', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      const e = prod(w);
+      w.at(PREV_DAY);
+      assert.equal(await e.refreshQuota(), 'ok');
+      await e.tick();
+      await e.tick();
+      assert.equal(w.pusher.calls.length, 1, 'exactly one push');
+      const d = byFire(await w.deliveries(appt.id), PREV_DAY);
+      assert.equal(d.status, 'ACCEPTED');
+      assert.equal(d.mode, 'PRODUCTION');
+      assert.equal(d.liveSession, 'internal-beta-2026-11');
+      assert.equal(w.pusher.calls[0]?.retryKey, d.retryKey);
+      assert.equal((await w.s.getQuotaMonth('2026-11'))?.committedTotal, 1);
+      assert.equal(await control(w), 'RUNNING');
+      await w.h.close();
+    });
+
+    it('never sends to a group destination, whatever the engine dependencies say', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a, {
+        workspaceId: w.company.id,
+        visibility: 'WORKSPACE',
+        destinations: [{ destinationId: w.group.id, contentPolicy: 'FULL' }],
+      });
+      assert.throws(() => prod(w, {}, { allowGroupPush: true }), /group delivery is not enabled/);
+      const e = prod(w);
+      w.at(PREV_DAY);
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(byFire(await w.deliveries(appt.id), PREV_DAY).reasonCode, 'group-not-enabled');
+      assert.equal(w.pusher.calls.length, 0);
+      await w.h.close();
+    });
+
+    it('the monthly FLOW budget is enforced from the database', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      w.at(PREV_DAY);
+      await prod(w, { monthlyBudget: 1, dailyLimit: 1, hourlyLimit: 1 }).refreshQuota();
+      await prod(w, { monthlyBudget: 1, dailyLimit: 1, hourlyLimit: 1 }).tick();
+      w.at(MORNING);
+      // A NEW engine (restart) still sees the budget as used.
+      const e2 = prod(w, { monthlyBudget: 1, dailyLimit: 1, hourlyLimit: 1 });
+      await e2.refreshQuota();
+      await e2.tick();
+      assert.equal(w.pusher.calls.length, 1);
+      const m = byFire(await w.deliveries(appt.id), MORNING);
+      assert.equal(m.reasonCode, 'production-budget-reached');
+      assert.equal(m.status, 'QUOTA_BLOCKED');
+      await w.h.close();
+    });
+
+    it('the hourly limit trips EMERGENCY_STOP (audited) and nothing further is sent', async () => {
+      const w = await world(makeStore);
+      const a1 = await w.create(w.a);
+      const a2 = await w.create(w.a);
+      w.at(PREV_DAY);
+      const e = prod(w, { hourlyLimit: 1 });
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(w.pusher.calls.length, 1, 'the first fits, the second trips the breaker');
+      const rows = [
+        byFire(await w.deliveries(a1.id), PREV_DAY),
+        byFire(await w.deliveries(a2.id), PREV_DAY),
+      ];
+      assert.deepEqual(rows.map((r) => r.status).sort(), ['ACCEPTED', 'SUPPRESSED']);
+      assert.ok(rows.some((r) => r.reasonCode === 'production-rate-limit'));
+      assert.equal(await control(w), 'EMERGENCY_STOP');
+      const audits = await w.s.listAudit({ resourceTypes: ['notification_control'], limit: 50 });
+      assert.ok(
+        JSON.stringify(audits).includes('circuit-breaker'),
+        'the breaker is recorded in the audit log',
+      );
+      w.at(MORNING);
+      await e.tick();
+      assert.equal(w.pusher.calls.length, 1, 'EMERGENCY_STOP holds');
+      await w.h.close();
+    });
+
+    it('repeated delivery failures trip EMERGENCY_STOP', async () => {
+      const w = await world(makeStore);
+      for (let i = 0; i < 3; i++) await w.create(w.a);
+      for (let i = 0; i < 3; i++)
+        w.pusher.script.push({ kind: 'rejected', status: 400, reason: 'provider-rejected' });
+      w.at(PREV_DAY);
+      const e = prod(w);
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(w.pusher.calls.length, 3);
+      assert.equal(await control(w), 'EMERGENCY_STOP');
+      await w.h.close();
+    });
+
+    it('an expired approval sends nothing; the LINE quota reserve is never spent', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      w.at(PREV_DAY);
+      const expired = prod(w, { until: new Date(Date.parse(PREV_DAY) - MIN) });
+      await expired.refreshQuota();
+      await expired.tick();
+      assert.equal(
+        byFire(await w.deliveries(appt.id), PREV_DAY).reasonCode,
+        'production-window-closed',
+      );
+      w.at(MORNING);
+      w.quota.used = 271; // 300 - 271 = 29 left < reserve 30
+      const e = prod(w);
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(w.pusher.calls.length, 0);
+      assert.equal(byFire(await w.deliveries(appt.id), MORNING).status, 'QUOTA_BLOCKED');
+      await w.h.close();
+    });
+
+    it('EMERGENCY_STOP set by the owner blocks PRODUCTION sending', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      const e = prod(w);
+      assert.equal(await e.tripEmergencyStop('test'), true);
+      assert.equal(await e.tripEmergencyStop('test'), false, 'idempotent');
+      w.at(PREV_DAY);
+      await e.refreshQuota();
+      await e.tick();
+      assert.equal(w.pusher.calls.length, 0);
+      const d = byFire(await w.deliveries(appt.id), PREV_DAY);
+      assert.notEqual(d.status, 'ACCEPTED');
+      await w.h.close();
+    });
   });
 }
 

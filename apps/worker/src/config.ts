@@ -2,7 +2,7 @@
  * Worker configuration (EP03) — pure and fail-closed. Unknown or unsafe values refuse to start
  * instead of falling back to sending. Values are never echoed (some are near-secrets).
  *
- *   FLOW_OUTBOUND_MODE        DISABLED (default) | DRY_RUN | LIVE_TEST | PRODUCTION (refused in EP03)
+ *   FLOW_OUTBOUND_MODE        DISABLED (default) | DRY_RUN | LIVE_TEST | PRODUCTION (EP05, gated)
  *   FLOW_WORKER_POLL_MS       2000 … 300000 (default 15000)
  *   FLOW_WORKER_BATCH         1 … 100 (default 20)
  *   FLOW_FLEX_ASSET_BASE_URL  https origin serving /line/sally-avatar.png (optional)
@@ -13,8 +13,17 @@
  *   FLOW_LIVE_TEST_CAP        1 … 20 estimated billable recipients (default 5)
  *   FLOW_LIVE_TEST_UNTIL      ISO instant, in the future and at most 12 h ahead
  *
- * EP05 deployment targets (FLOW_DEPLOYMENT=production|rehearsal): PRODUCTION stays refused
- * (no unrestricted sending); DRY_RUN is refused on production; a LIVE_TEST canary requires
+ *   PRODUCTION only (EP05; all approval values are non-secret):
+ *   FLOW_PRODUCTION_APPROVED  exactly "owner-approved:production:<label>"
+ *   FLOW_PRODUCTION_LABEL     [a-z0-9-]{3,24} (deliveries record "<label>-<YYYY-MM>")
+ *   FLOW_PRODUCTION_UNTIL     ISO instant, future, at most 120 days ahead (approval expiry)
+ *   FLOW_PRODUCTION_MONTHLY_BUDGET  1 … 300 billable recipient messages per month (default 150)
+ *   FLOW_PRODUCTION_SAFETY_RESERVE  0 … 150 LINE quota units never spent (default 30)
+ *   FLOW_PRODUCTION_HOURLY_LIMIT    1 … 100 circuit breaker (default 20)
+ *   FLOW_PRODUCTION_DAILY_LIMIT     1 … 300 circuit breaker (default 60)
+ *   PRODUCTION is refused without FLOW_DEPLOYMENT=production; groups are never sent.
+ *
+ * EP05 deployment targets (FLOW_DEPLOYMENT=production|rehearsal): DRY_RUN is refused on production; a LIVE_TEST canary requires
  * FLOW_LIVE_TEST_APPROVED=owner-approved:<target>:<session>, at most 2 private destinations,
  * cap ≤ 3 (default 1) and a window ≤ 2 h. The runtime additionally verifies that each
  * destination exists in the deployment database, is ACTIVE and is a private chat.
@@ -25,6 +34,7 @@ import {
   LIVE_TEST_MAX_WINDOW_MS,
   OUTBOUND_MODES,
   type OutboundMode,
+  PRODUCTION_LIMITS,
 } from '@flow/shared';
 
 export interface WorkerConfig {
@@ -38,6 +48,15 @@ export interface WorkerConfig {
     until: Date;
     allowList: ReadonlySet<string>;
     countEveryAttempt?: boolean;
+  } | null;
+  /** EP05 owner-approved PRODUCTION policy (null in every other mode). */
+  production: {
+    label: string;
+    until: Date;
+    monthlyBudget: number;
+    safetyReserve: number;
+    hourlyLimit: number;
+    dailyLimit: number;
   } | null;
 }
 
@@ -81,11 +100,8 @@ export function parseWorkerConfig(
   const mode = (OUTBOUND_MODES as readonly string[]).includes(rawMode)
     ? (rawMode as OutboundMode)
     : null;
-  if (!mode) problems.push('FLOW_OUTBOUND_MODE: must be DISABLED, DRY_RUN or LIVE_TEST');
-  if (mode === 'PRODUCTION')
-    problems.push(
-      'FLOW_OUTBOUND_MODE: unrestricted PRODUCTION sending is not enabled (use DISABLED, or an owner-approved bounded LIVE_TEST canary)',
-    );
+  if (!mode)
+    problems.push('FLOW_OUTBOUND_MODE: must be DISABLED, DRY_RUN, LIVE_TEST or PRODUCTION');
   const pollMs = int(
     env.FLOW_WORKER_POLL_MS,
     15_000,
@@ -166,6 +182,49 @@ export function parseWorkerConfig(
       ...(deployment ? { countEveryAttempt: true } : {}),
     };
   }
+  let production: WorkerConfig['production'] = null;
+  if (mode === 'PRODUCTION') {
+    if (deployment !== 'production')
+      problems.push(
+        'FLOW_OUTBOUND_MODE: PRODUCTION is only allowed with FLOW_DEPLOYMENT=production',
+      );
+    const label = env.FLOW_PRODUCTION_LABEL ?? '';
+    if (!/^[a-z0-9-]{3,24}$/.test(label))
+      problems.push('FLOW_PRODUCTION_LABEL: required, [a-z0-9-]{3,24}');
+    if (env.FLOW_PRODUCTION_APPROVED !== `owner-approved:production:${label}`)
+      problems.push(
+        'FLOW_PRODUCTION_APPROVED: PRODUCTION needs the owner approval for this target and label',
+      );
+    const until = new Date(env.FLOW_PRODUCTION_UNTIL ?? '');
+    const maxMs = PRODUCTION_LIMITS.maxApprovalDays * 86_400_000;
+    if (Number.isNaN(until.getTime()))
+      problems.push('FLOW_PRODUCTION_UNTIL: required ISO instant (approval expiry)');
+    else if (until.getTime() <= now.getTime())
+      problems.push('FLOW_PRODUCTION_UNTIL: the approval has expired');
+    else if (until.getTime() - now.getTime() > maxMs)
+      problems.push(
+        `FLOW_PRODUCTION_UNTIL: an approval may last at most ${PRODUCTION_LIMITS.maxApprovalDays} days`,
+      );
+    const L = PRODUCTION_LIMITS;
+    const lim = (name: string, k: keyof Omit<typeof L, 'maxApprovalDays'>) =>
+      int(env[name], L[k].default, L[k].min, L[k].max, name, problems);
+    production = {
+      label,
+      until,
+      monthlyBudget: lim('FLOW_PRODUCTION_MONTHLY_BUDGET', 'monthlyBudget'),
+      safetyReserve: lim('FLOW_PRODUCTION_SAFETY_RESERVE', 'safetyReserve'),
+      hourlyLimit: lim('FLOW_PRODUCTION_HOURLY_LIMIT', 'hourlyLimit'),
+      dailyLimit: lim('FLOW_PRODUCTION_DAILY_LIMIT', 'dailyLimit'),
+    };
+    if (production.hourlyLimit > production.dailyLimit)
+      problems.push('FLOW_PRODUCTION_HOURLY_LIMIT: must not exceed the daily limit');
+    if (production.dailyLimit > production.monthlyBudget)
+      problems.push('FLOW_PRODUCTION_DAILY_LIMIT: must not exceed the monthly budget');
+    if (production.monthlyBudget + production.safetyReserve > 300)
+      problems.push(
+        'FLOW_PRODUCTION_MONTHLY_BUDGET: budget + safety reserve must fit the 300-message free plan',
+      );
+  }
   if (problems.length) throw new WorkerConfigError(problems);
-  return { mode: mode as OutboundMode, pollMs, batchSize, assetBaseUrl, liveTest };
+  return { mode: mode as OutboundMode, pollMs, batchSize, assetBaseUrl, liveTest, production };
 }

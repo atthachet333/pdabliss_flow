@@ -15,6 +15,11 @@
  *    launched by `flow-deploy.ps1 -Step worker-canary` (FLOW_PM2_START_WORKER=LIVE_TEST plus the
  *    five non-secret FLOW_LIVE_TEST_* values, after its gates). A canary worker never restarts
  *    by itself and is never persisted (persist refuses while a worker is online).
+ *  - EP05 internal beta: PRODUCTION only through `flow-deploy.ps1 -Step worker-production` with
+ *    the owner's production approval (FLOW_PM2_START_WORKER=PRODUCTION plus the seven non-secret
+ *    FLOW_PRODUCTION_* values), on the production target only. It restarts automatically (with
+ *    back-off); after expiry of the approval the worker refuses to start (fail closed). It is
+ *    persisted for reboot recovery only by the separately approved `worker-persist` step.
  *  - Ports come from the deployment file (API_PORT / GATEWAY_PORT only are read here).
  */
 const { readFileSync, existsSync } = require('node:fs');
@@ -105,7 +110,7 @@ const common = (name) => ({
 });
 
 // Worker launch mode: set only by flow-deploy.ps1 (worker-start = DISABLED, worker-canary =
-// LIVE_TEST). Anything else leaves the worker unstartable.
+// LIVE_TEST, worker-production = PRODUCTION). Anything else leaves the worker unstartable.
 const launch = process.env.FLOW_PM2_START_WORKER;
 const CANARY_KEYS = [
   'FLOW_LIVE_TEST_APPROVED',
@@ -128,7 +133,30 @@ if (launch === 'LIVE_TEST') {
   // The worker validates these again (cap, window, destinations) and refuses on any doubt.
   canary = Object.fromEntries(CANARY_KEYS.map((k) => [k, process.env[k]]));
 }
-const workerMode = launch === 'LIVE_TEST' ? 'LIVE_TEST' : 'DISABLED';
+const PRODUCTION_KEYS = [
+  'FLOW_PRODUCTION_APPROVED',
+  'FLOW_PRODUCTION_LABEL',
+  'FLOW_PRODUCTION_UNTIL',
+  'FLOW_PRODUCTION_MONTHLY_BUDGET',
+  'FLOW_PRODUCTION_SAFETY_RESERVE',
+  'FLOW_PRODUCTION_HOURLY_LIMIT',
+  'FLOW_PRODUCTION_DAILY_LIMIT',
+];
+let production = {};
+if (launch === 'PRODUCTION') {
+  const label = process.env.FLOW_PRODUCTION_LABEL ?? '';
+  if (
+    target !== 'production' ||
+    !/^[a-z0-9-]{3,24}$/.test(label) ||
+    process.env.FLOW_PRODUCTION_APPROVED !== `owner-approved:production:${label}` ||
+    PRODUCTION_KEYS.some((k) => !process.env[k])
+  )
+    throw new Error('A PRODUCTION launch needs the complete production-bound owner approval.');
+  // The worker validates every value again (expiry, limits) and refuses on any doubt.
+  production = Object.fromEntries(PRODUCTION_KEYS.map((k) => [k, process.env[k]]));
+}
+const workerMode =
+  launch === 'LIVE_TEST' ? 'LIVE_TEST' : launch === 'PRODUCTION' ? 'PRODUCTION' : 'DISABLED';
 
 module.exports = {
   apps: [
@@ -143,10 +171,14 @@ module.exports = {
       // PM2 honours autostart:false on EVERY start of the app, so the worker can only run when the
       // guarded flow-deploy.ps1 worker-start (DISABLED) or worker-canary (LIVE_TEST) step launches
       // PM2 with FLOW_PM2_START_WORKER. A plain `pm2 start` of this file never starts it.
-      autostart: launch === 'DISABLED' || launch === 'LIVE_TEST',
+      autostart: launch === 'DISABLED' || launch === 'LIVE_TEST' || launch === 'PRODUCTION',
       // A canary worker that exits (crash, expired window) stays down: nothing restarts it unattended.
+      // DISABLED and PRODUCTION restart (10 attempts, exponential back-off from 5 s).
       autorestart: workerMode !== 'LIVE_TEST',
-      env: { ...common('worker').env, FLOW_OUTBOUND_MODE: workerMode, ...canary },
+      ...(workerMode === 'PRODUCTION'
+        ? { exp_backoff_restart_delay: 5000, min_uptime: '60s', max_restarts: 10 }
+        : {}),
+      env: { ...common('worker').env, FLOW_OUTBOUND_MODE: workerMode, ...canary, ...production },
     },
   ],
 };

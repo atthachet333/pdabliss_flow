@@ -23,11 +23,78 @@ describe('EP05 deployment activation policy', () => {
     FLOW_LIVE_TEST_UNTIL: '2026-11-29T13:00:00Z',
   };
 
-  it('production starts DISABLED by default and never accepts unrestricted PRODUCTION', () => {
+  it('production starts DISABLED by default and never accepts unapproved PRODUCTION', () => {
     assert.equal(parseWorkerConfig(prod, now).mode, 'DISABLED');
     assert.throws(
       () => parseWorkerConfig({ ...prod, FLOW_OUTBOUND_MODE: 'PRODUCTION' }, now),
       WorkerConfigError,
+    );
+  });
+
+  const production = {
+    ...prod,
+    FLOW_OUTBOUND_MODE: 'PRODUCTION',
+    FLOW_PRODUCTION_LABEL: 'internal-beta-1',
+    FLOW_PRODUCTION_APPROVED: 'owner-approved:production:internal-beta-1',
+    FLOW_PRODUCTION_UNTIL: '2026-12-20T00:00:00Z',
+  };
+  const problems = (env: Record<string, string>) => {
+    try {
+      parseWorkerConfig(env, now);
+      return [];
+    } catch (e) {
+      return (e as WorkerConfigError).problems;
+    }
+  };
+
+  it('EP05 PRODUCTION: target- and label-bound approval, expiry, conservative defaults', () => {
+    const c = parseWorkerConfig(production, now);
+    assert.equal(c.mode, 'PRODUCTION');
+    assert.deepEqual(
+      { ...c.production, until: c.production?.until.toISOString() },
+      {
+        label: 'internal-beta-1',
+        until: '2026-12-20T00:00:00.000Z',
+        monthlyBudget: 150,
+        safetyReserve: 30,
+        hourlyLimit: 20,
+        dailyLimit: 60,
+      },
+    );
+    assert.equal(c.liveTest, null);
+  });
+
+  it('EP05 PRODUCTION refusals: wrong target, approval, label, expiry, limits', () => {
+    const p = (o: Record<string, string>) => problems({ ...production, ...o }).join(' | ');
+    assert.match(
+      p({ FLOW_DEPLOYMENT: 'rehearsal' }),
+      /only allowed with FLOW_DEPLOYMENT=production/,
+    );
+    assert.match(
+      problems({ ...production, FLOW_DEPLOYMENT: '' }).join(' | '),
+      /only allowed with FLOW_DEPLOYMENT=production/,
+    );
+    assert.match(p({ FLOW_PRODUCTION_APPROVED: 'owner-approved' }), /owner approval/);
+    assert.match(
+      p({ FLOW_PRODUCTION_APPROVED: 'owner-approved:rehearsal:internal-beta-1' }),
+      /owner approval/,
+    );
+    assert.match(p({ FLOW_PRODUCTION_LABEL: 'Beta!' }), /FLOW_PRODUCTION_LABEL/);
+    assert.match(p({ FLOW_PRODUCTION_UNTIL: '2026-11-29T11:00:00Z' }), /expired/);
+    assert.match(p({ FLOW_PRODUCTION_UNTIL: '2027-06-01T00:00:00Z' }), /at most 120 days/);
+    assert.match(p({ FLOW_PRODUCTION_UNTIL: '' }), /required ISO instant/);
+    assert.match(p({ FLOW_PRODUCTION_MONTHLY_BUDGET: '301' }), /between 1 and 300/);
+    assert.match(
+      p({ FLOW_PRODUCTION_MONTHLY_BUDGET: '280', FLOW_PRODUCTION_SAFETY_RESERVE: '30' }),
+      /fit the 300-message free plan/,
+    );
+    assert.match(
+      p({ FLOW_PRODUCTION_HOURLY_LIMIT: '50', FLOW_PRODUCTION_DAILY_LIMIT: '40' }),
+      /must not exceed the daily limit/,
+    );
+    assert.match(
+      p({ FLOW_PRODUCTION_DAILY_LIMIT: '100', FLOW_PRODUCTION_MONTHLY_BUDGET: '50' }),
+      /must not exceed the monthly budget/,
     );
   });
 
@@ -84,7 +151,7 @@ describe('worker configuration (fail closed)', () => {
     assert.equal(parseWorkerConfig({ FLOW_OUTBOUND_MODE: 'dry_run' }, now).mode, 'DRY_RUN');
   });
 
-  it('refuses PRODUCTION in EP03 and unknown modes', () => {
+  it('refuses PRODUCTION outside the production deployment, and unknown modes', () => {
     assert.throws(
       () => parseWorkerConfig({ FLOW_OUTBOUND_MODE: 'PRODUCTION' }, now),
       WorkerConfigError,

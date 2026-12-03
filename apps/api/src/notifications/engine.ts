@@ -44,6 +44,7 @@ import type {
   QuotaMonthRow,
   Store,
 } from '../store/types.js';
+import { audit } from '../domain/audit.js';
 import { retryWriteConflict } from '../domain/transaction.js';
 import { type EligibleContext, EvalCache, evaluateDelivery, terminalFor } from './evaluate.js';
 import { reviveDeliveries } from './reconcile.js';
@@ -104,10 +105,42 @@ export interface LiveTestConfig {
   countEveryAttempt?: boolean;
 }
 
+/**
+ * EP05 PRODUCTION sending policy (owner-approved, target-bound). Every authorized PRIVATE chat is
+ * eligible (the normal send-time authorization decides); groups are never sent in this version.
+ * The monthly budget is counted in the database per quota month (session `<label>-<YYYY-MM>`), so
+ * it holds across retries, restarts and several workers. The hourly and daily limits are circuit
+ * breakers: reaching one stops the send and sets EMERGENCY_STOP (owner review before resume).
+ */
+export interface ProductionConfig {
+  /** Approval label [a-z0-9-]{3,24}; stored on deliveries as `<label>-<YYYY-MM>`. */
+  label: string;
+  /** The approval expires; nothing is sent at or after this instant. */
+  until: Date;
+  monthlyBudget: number;
+  /** LINE quota units that are never spent (on top of the engine's own reserve). */
+  safetyReserve: number;
+  hourlyLimit: number;
+  dailyLimit: number;
+}
+
+/** Statuses that reached (or may have reached) LINE: counted by the production rate breakers. */
+const RATE_COUNTED: DeliveryStatus[] = [
+  'SENDING',
+  'ACCEPTED',
+  'DELIVERY_UNCERTAIN',
+  'RETRY_PENDING',
+  'FAILED',
+];
+/** In PRODUCTION these tick outcomes stop all sending until the owner has reviewed them. */
+const PRODUCTION_FAILED_TRIP = 3;
+
 export interface EngineConfig {
   workerId: string;
   mode: OutboundMode;
   liveTest: LiveTestConfig | null;
+  /** PRODUCTION only (EP05). */
+  production?: ProductionConfig | null;
   lookaheadMs: number;
   batchSize: number;
   leaseMs: number;
@@ -124,7 +157,10 @@ export interface EngineConfig {
   retry: RetryPolicyOptions;
 }
 
-export const DEFAULT_ENGINE_CONFIG: Omit<EngineConfig, 'workerId' | 'mode' | 'liveTest'> = {
+export const DEFAULT_ENGINE_CONFIG: Omit<
+  EngineConfig,
+  'workerId' | 'mode' | 'liveTest' | 'production'
+> = {
   lookaheadMs: 26 * 3_600_000,
   batchSize: 20,
   leaseMs: 60_000,
@@ -149,7 +185,7 @@ export interface EngineDeps {
   /** Omitted only by offline callers that supply a deterministic clock and provider double. */
   dispatchClock?: () => { earliest: Date; latest: Date } | null;
   allowGroupPush?: boolean;
-  /** Real push client only in LIVE_TEST; null otherwise (DISABLED / DRY_RUN never send). */
+  /** Real push client only in LIVE_TEST / PRODUCTION; null otherwise (DISABLED / DRY_RUN never send). */
   pusher: LinePusher | null;
   reader: LineMessagingReader | null;
   random?: () => number;
@@ -206,10 +242,65 @@ export class NotificationEngine {
     this.log = deps.log ?? silent;
     if (config.mode === 'LIVE_TEST' && (!config.liveTest || !deps.pusher))
       throw new Error('LIVE_TEST requires an approved live-test configuration and a push client');
-    if (config.mode !== 'LIVE_TEST' && deps.pusher)
-      throw new Error('A push client may only be supplied in LIVE_TEST mode');
-    if (config.mode === 'PRODUCTION')
-      throw new Error('PRODUCTION sending is not enabled in EP03 (activation belongs to EP05)');
+    if (config.mode === 'PRODUCTION' && (!config.production || !deps.pusher))
+      throw new Error('PRODUCTION requires an approved production policy and a push client');
+    if (config.mode === 'PRODUCTION' && deps.allowGroupPush)
+      throw new Error('group delivery is not enabled for PRODUCTION');
+    if (!this.sends && deps.pusher)
+      throw new Error('A push client may only be supplied in LIVE_TEST or PRODUCTION mode');
+  }
+
+  /** True when this engine may reach LINE (LIVE_TEST canary or approved PRODUCTION). */
+  get sends(): boolean {
+    return this.config.mode === 'LIVE_TEST' || this.config.mode === 'PRODUCTION';
+  }
+
+  /** The active sending policy, shaped like a live-test session (one code path for both). */
+  private policy(month: string | null): Omit<LiveTestConfig, 'allowList'> & {
+    allowList: ReadonlySet<string> | null;
+    production: boolean;
+  } {
+    const p = this.config.production;
+    if (this.config.mode === 'PRODUCTION' && p)
+      return {
+        session: `${p.label}-${month ?? 'unknown'}`,
+        cap: p.monthlyBudget,
+        until: p.until,
+        allowList: null,
+        production: true,
+      };
+    return { ...(this.config.liveTest as LiveTestConfig), production: false };
+  }
+
+  /**
+   * Circuit breaker (EP05 PRODUCTION): sets EMERGENCY_STOP, audited, never resumes. The Owner
+   * Console resume requires an explicit review of an emergency stop.
+   */
+  async tripEmergencyStop(reason: string): Promise<boolean> {
+    const now = this.now();
+    for (let i = 0; i < 3; i++) {
+      const c = await readControl(this.store, now);
+      if (c.state === 'EMERGENCY_STOP') return false;
+      const updated = await this.store.updateControl(c.version, {
+        state: 'EMERGENCY_STOP',
+        reason: `Circuit breaker: ${reason}`.slice(0, 200),
+        changedByUserId: null,
+        changedAt: now,
+        updatedAt: now,
+      });
+      if (!updated) continue;
+      await audit(this.store, {
+        actorUserId: null,
+        action: 'notification.control.emergency_stop',
+        resourceType: 'notification_control',
+        resourceId: updated.id,
+        meta: { status: updated.state, kind: 'circuit-breaker', reason },
+        at: now,
+      });
+      this.log.warn({ reason }, 'circuit breaker: EMERGENCY_STOP');
+      return true;
+    }
+    return false;
   }
 
   private get store() {
@@ -220,7 +311,7 @@ export class NotificationEngine {
   }
 
   private dispatchBounds(now: Date) {
-    return this.config.mode === 'LIVE_TEST' && this.deps.dispatchClock
+    return this.sends && this.deps.dispatchClock
       ? this.deps.dispatchClock()
       : { earliest: now, latest: now };
   }
@@ -262,8 +353,7 @@ export class NotificationEngine {
     const claimBounds = this.dispatchBounds(this.now());
     if (
       !claimBounds ||
-      (this.config.mode === 'LIVE_TEST' &&
-        !unambiguousQuotaMonth(claimBounds.earliest, claimBounds.latest))
+      (this.sends && !unambiguousQuotaMonth(claimBounds.earliest, claimBounds.latest))
     )
       return r;
     const claimed = await this.store.claimDeliveries({
@@ -282,6 +372,15 @@ export class NotificationEngine {
       }
       const s = await this.dispatch(d, opts.stopping);
       outcomes[s] = (outcomes[s] ?? 0) + 1;
+    }
+    if (
+      this.config.mode === 'PRODUCTION' &&
+      ((outcomes.DELIVERY_UNCERTAIN ?? 0) > 0 || (outcomes.FAILED ?? 0) >= PRODUCTION_FAILED_TRIP)
+    ) {
+      await this.tripEmergencyStop(
+        outcomes.DELIVERY_UNCERTAIN ? 'delivery state uncertain' : 'repeated delivery failures',
+      );
+      r.control = 'EMERGENCY_STOP';
     }
     return r;
   }
@@ -570,28 +669,29 @@ export class NotificationEngine {
         estimatedCost: cost,
       });
     }
-    const live = this.config.liveTest as LiveTestConfig;
-    if (!live.allowList.has(ctx.destination.id))
+    const mode = this.config.mode;
+    const live = this.policy(null);
+    if (live.allowList && !live.allowList.has(ctx.destination.id))
       return this.finish(d, ['CLAIMED'], 'SUPPRESSED', {
         ...kindFix,
         reasonCode: 'not-in-allow-list',
-        mode: 'LIVE_TEST',
+        mode,
       });
     if (bounds.latest >= live.until)
       return this.finish(d, ['CLAIMED'], 'SUPPRESSED', {
         ...kindFix,
-        reasonCode: 'live-test-window-closed',
-        mode: 'LIVE_TEST',
+        reasonCode: live.production ? 'production-window-closed' : 'live-test-window-closed',
+        mode,
       });
 
     // Billable recipients: 1 for a private chat; a group is counted per member (fresh read).
     let cost: number | null = 1;
     if (ctx.destination.kind === 'GROUP') {
-      if (this.deps.allowGroupPush === false)
+      if (this.deps.allowGroupPush === false || live.production)
         return this.finish(d, ['CLAIMED'], 'SUPPRESSED', {
           ...kindFix,
           reasonCode: 'group-not-enabled',
-          mode: 'LIVE_TEST',
+          mode,
         });
       cost = null;
       try {
@@ -607,7 +707,7 @@ export class NotificationEngine {
       return this.finish(d, ['CLAIMED'], 'QUOTA_BLOCKED', {
         ...kindFix,
         reasonCode: 'group-cost-unknown',
-        mode: 'LIVE_TEST',
+        mode,
       });
 
     // Reserve quota and move to SENDING atomically (month row lock serializes all workers).
@@ -621,6 +721,11 @@ export class NotificationEngine {
       await this.release(d);
       return 'released';
     }
+    const session = this.policy(month).session;
+    const safetyReserve = Math.max(
+      this.config.quotaSafetyReserve,
+      this.config.production?.safetyReserve ?? 0,
+    );
     if (d.maybeSent && cost !== d.estimatedCost)
       return this.finish(d, ['CLAIMED'], 'DELIVERY_UNCERTAIN', {
         ...kindFix,
@@ -633,12 +738,33 @@ export class NotificationEngine {
         return { ok: false as const, reason: 'control-changed' as const };
       const m = await tx.lockQuotaMonth(month, now);
       const used = await tx.sumLiveSessionCost(
-        live.session,
+        session,
         live.countEveryAttempt ? [...DELIVERY_STATUSES] : LIVE_COUNTED,
         d.id,
       );
       if (used + (cost as number) > live.cap)
-        return { ok: false as const, reason: 'live-test-cap-reached' as const };
+        return {
+          ok: false as const,
+          reason: live.production
+            ? ('production-budget-reached' as const)
+            : ('live-test-cap-reached' as const),
+        };
+      const p = this.config.production;
+      if (live.production && p) {
+        const hour = await tx.sumDeliveryCost({
+          statuses: RATE_COUNTED,
+          since: new Date(now.getTime() - 3_600_000),
+        });
+        const day = await tx.sumDeliveryCost({
+          statuses: RATE_COUNTED,
+          since: new Date(now.getTime() - 24 * 3_600_000),
+        });
+        if (
+          hour.cost + (cost as number) > p.hourlyLimit ||
+          day.cost + (cost as number) > p.dailyLimit
+        )
+          return { ok: false as const, reason: 'production-rate-limit' as const };
+      }
       const q = decideQuota(
         {
           ...m,
@@ -648,7 +774,7 @@ export class NotificationEngine {
         now,
         {
           maxAgeMs: this.config.quotaMaxAgeMs,
-          safetyReserve: this.config.quotaSafetyReserve,
+          safetyReserve,
         },
       );
       if (!q.ok) return { ok: false as const, reason: q.reason };
@@ -665,8 +791,8 @@ export class NotificationEngine {
           estimatedCost: cost,
           reservedCost: reservationCost,
           quotaMonth: month,
-          mode: 'LIVE_TEST',
-          liveSession: live.session,
+          mode,
+          liveSession: session,
           updatedAt: now,
         },
       );
@@ -680,12 +806,17 @@ export class NotificationEngine {
         await this.release(d);
         return 'released';
       }
+      if (reservation.reason === 'production-rate-limit')
+        await this.tripEmergencyStop('hourly or daily sending limit reached');
       const status: DeliveryStatus =
-        reservation.reason === 'live-test-cap-reached' ? 'SUPPRESSED' : 'QUOTA_BLOCKED';
+        reservation.reason === 'live-test-cap-reached' ||
+        reservation.reason === 'production-rate-limit'
+          ? 'SUPPRESSED'
+          : 'QUOTA_BLOCKED';
       return this.finish(d, ['CLAIMED'], d.maybeSent ? 'DELIVERY_UNCERTAIN' : status, {
         ...kindFix,
         reasonCode: reservation.reason,
-        mode: 'LIVE_TEST',
+        mode,
         estimatedCost: cost,
       });
     }
@@ -743,7 +874,7 @@ export class NotificationEngine {
             final.latest,
             {
               maxAgeMs: this.config.quotaMaxAgeMs,
-              safetyReserve: this.config.quotaSafetyReserve,
+              safetyReserve,
             },
           ).ok
         )

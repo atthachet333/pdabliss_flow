@@ -29,6 +29,7 @@ import { ApiError, UUID_RE } from '../core/context.js';
 import { DbGuardError } from '../db/guard.js';
 import { DeploymentPolicyError } from '../deployment/policy.js';
 import { canaryPreflight, canaryStatus } from '../deployment/canary.js';
+import { productionPreflight, productionStatus } from '../deployment/production.js';
 import { openRuntimeStore, RuntimeStartError } from '../deployment/runtime.js';
 import { audit } from '../domain/audit.js';
 import { importOwner } from '../domain/identity.js';
@@ -124,7 +125,7 @@ async function main(): Promise<number> {
           action: 'notification.control.initialised',
           resourceType: 'notification_control',
           resourceId: row.id,
-          meta: { state: row.state, via: 'flow-admin' },
+          meta: { status: row.state, kind: 'flow-admin' },
           at: now,
         });
         console.log(`control initialised: ${row.state}`);
@@ -165,7 +166,7 @@ async function main(): Promise<number> {
           action: 'notification.control.emergency_stop',
           resourceType: 'notification_control',
           resourceId: c.id,
-          meta: { state: c.state, via: 'flow-admin' },
+          meta: { status: c.state, kind: 'flow-admin' },
           at: now,
         });
         console.log(`control ${c.state} (version ${c.version})`);
@@ -329,6 +330,65 @@ async function main(): Promise<number> {
         console.log(`User ${maskUserId(ident.lineUserId)}: ${r.outcome}. Reopen FLOW from LINE.`);
         return 0;
       }
+      case 'production-preflight': {
+        // EP05 internal beta (read-only): gates + quota + 7-day forecast. JSON on one line.
+        const num = (name: string, def: number) => {
+          const i = args.indexOf(`--${name}`);
+          return i >= 0 ? Number(args[i + 1]) : def;
+        };
+        const monthlyBudget = num('budget', 150);
+        const safetyReserve = num('reserve', 30);
+        if (
+          !Number.isInteger(monthlyBudget) ||
+          monthlyBudget < 1 ||
+          monthlyBudget > 300 ||
+          !Number.isInteger(safetyReserve) ||
+          safetyReserve < 0 ||
+          safetyReserve > 150
+        ) {
+          console.error('Usage: production-preflight [--budget 1-300] [--reserve 0-150]');
+          return 2;
+        }
+        const token = env.LINE_CHANNEL_ACCESS_TOKEN || null;
+        const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
+        const r = await productionPreflight(store, reader, {
+          now: new Date(),
+          monthlyBudget,
+          safetyReserve,
+        });
+        console.log(JSON.stringify({ ...r, at: new Date().toISOString() }));
+        return r.ok ? 0 : 3;
+      }
+      case 'production-status': {
+        // EP05 internal beta daily check (read-only, counts only). JSON on one line.
+        const i = args.indexOf('--label');
+        const label = i >= 0 ? (args[i + 1] ?? '') : '';
+        const d = args.indexOf('--hours');
+        const hours = d >= 0 ? Number(args[d + 1]) : 24;
+        if (
+          !/^[a-z0-9-]{3,24}$/.test(label) ||
+          !Number.isInteger(hours) ||
+          hours < 1 ||
+          hours > 744
+        ) {
+          console.error('Usage: production-status --label <label> [--hours 1-744]');
+          return 2;
+        }
+        const token = env.LINE_CHANNEL_ACCESS_TOKEN || null;
+        const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
+        const now = new Date();
+        console.log(
+          JSON.stringify(
+            await productionStatus(store, reader, {
+              now,
+              label,
+              month: quotaMonthKey(now),
+              since: new Date(now.getTime() - hours * 3_600_000),
+            }),
+          ),
+        );
+        return 0;
+      }
       case 'canary-preflight':
       case 'canary-status': {
         // EP05 owner-approved canary (read-only; see deployment/canary.ts). JSON on one line.
@@ -389,7 +449,7 @@ async function main(): Promise<number> {
       }
       default:
         console.error(
-          'Commands: control-status | control-init --confirm | emergency-stop --confirm | deployment-state | import-ep01-owner [--allow-additional-owner] | owners | recent-signins | bootstrap-owner <user-uuid> --confirm | promote-owner <user-uuid> --confirm | canary-preflight ... | canary-status ...',
+          'Commands: control-status | control-init --confirm | emergency-stop --confirm | deployment-state | import-ep01-owner [--allow-additional-owner] | owners | recent-signins | bootstrap-owner <user-uuid> --confirm | promote-owner <user-uuid> --confirm | canary-preflight ... | canary-status ... | production-preflight [--budget N] [--reserve N] | production-status --label L [--hours H]',
         );
         return 2;
     }

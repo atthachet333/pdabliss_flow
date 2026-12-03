@@ -168,7 +168,10 @@ $FlowPm2EnvAllow = @('SystemRoot', 'SystemDrive', 'windir', 'Path', 'PATHEXT', '
   'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'COMPUTERNAME', 'USERNAME', 'USERDOMAIN', 'ProgramFiles', 'ProgramData',
   'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'OS', 'ComSpec', 'FLOW_PM2_TARGET', 'FLOW_PM2_START_WORKER',
   # Non-secret bounded-canary values; set only inside flow-deploy.ps1 -Step worker-canary.
-  'FLOW_LIVE_TEST_APPROVED', 'FLOW_LIVE_TEST_SESSION', 'FLOW_LIVE_TEST_DESTINATIONS', 'FLOW_LIVE_TEST_CAP', 'FLOW_LIVE_TEST_UNTIL')
+  'FLOW_LIVE_TEST_APPROVED', 'FLOW_LIVE_TEST_SESSION', 'FLOW_LIVE_TEST_DESTINATIONS', 'FLOW_LIVE_TEST_CAP', 'FLOW_LIVE_TEST_UNTIL',
+  # Non-secret production-approval values (EP05 internal beta); set only inside -Step worker-production.
+  'FLOW_PRODUCTION_APPROVED', 'FLOW_PRODUCTION_LABEL', 'FLOW_PRODUCTION_UNTIL', 'FLOW_PRODUCTION_MONTHLY_BUDGET',
+  'FLOW_PRODUCTION_SAFETY_RESERVE', 'FLOW_PRODUCTION_HOURLY_LIMIT', 'FLOW_PRODUCTION_DAILY_LIMIT')
 
 # Runs the exact pm2.cmd with the pinned PM2_HOME and the allow-listed environment. Returns stdout
 # and stderr lines; leaves the exit code in $LASTEXITCODE. Callers use Get-FlowPm2 / Invoke-FlowPm2Mutation.
