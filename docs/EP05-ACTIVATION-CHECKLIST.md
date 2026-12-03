@@ -1,30 +1,33 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
-State on 2026-12-03 13:20: passive production deployment verified; Platform Owner bootstrapped
-and administration accepted; **stages 1, 2 and 3 complete**. Stages 4–6 not started. Each stage needs the
+State on 2026-12-03 18:31: passive production deployment verified; Platform Owner bootstrapped
+and administration accepted; **stages 1, 2, 3 and 4 complete** (stage 4: owner's confirmation of
+receipt and link pending). Stages 5–6 not started. Each stage needs the
 owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
 stage is verified.
 
 Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker online in
-`DISABLED` mode (no LINE client; not in PM2 startup persistence), LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
+`DISABLED` mode (no LINE client; not in PM2 startup persistence; canary session `owner-canary-1` spent), LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
 unsigned → 401; FLOW never replies), LINE Login unpublished, no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
-unrestricted `PRODUCTION` mode refused in code. Real LINE messages sent: 0.
+unrestricted `PRODUCTION` mode refused in code. Real LINE messages sent: **1** (the approved stage 4
+canary to the owner's own chat; LINE usage 1/300).
 
-Production release: `20261202-200256-flow-98c8275` (worker fixes; promoted and persisted
-2026-12-03 12:48). Previous release kept for rollback: `20261201-225022-flow-0d54d5b`.
+Production release: `20261203-175224-flow-9f7812e` (stage 4 canary tooling; promoted and persisted
+2026-12-03 17:58). Previous releases kept for rollback: `20261202-200256-flow-98c8275`,
+`20261201-225022-flow-0d54d5b`.
 
 ## Dependency order
 
-| Stage | What                                            | Who                                                       | Approval phrase                                                  | Sends LINE messages?                        |
-| ----- | ----------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------- |
-| 0     | Owner administration acceptance                 | done 2026-12-01 23:38                                     | —                                                                | no                                          |
-| 1     | LINE Messaging credentials + release 98c8275    | done 2026-12-03 12:50                                     | given 2026-12-03                                                 | no                                          |
-| 2     | Webhook enabled in LINE Developers              | done 2026-12-03 12:57                                     | given 2026-12-03                                                 | no (FLOW never replies)                     |
-| 3     | Worker in DISABLED mode                         | done 2026-12-03 13:15                                     | given 2026-12-03                                                 | no (no LINE client exists in this mode)     |
-| 4     | Single private canary (LIVE_TEST)               | agent builds tooling, then owner + agent                  | `Approve stage 4: canary <session> cap 1 window <minutes ≤ 120>` | **yes, exactly 1, to the owner's own chat** |
-| 5     | LINE Login publication                          | owner (console)                                           | `Approve stage 5: publish LINE Login`                            | no                                          |
-| 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                                     | no                                          |
-| —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                                | —                                           |
+| Stage | What                                            | Who                                                       | Approval phrase                                    | Sends LINE messages?                         |
+| ----- | ----------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------- | -------------------------------------------- |
+| 0     | Owner administration acceptance                 | done 2026-12-01 23:38                                     | —                                                  | no                                           |
+| 1     | LINE Messaging credentials + release 98c8275    | done 2026-12-03 12:50                                     | given 2026-12-03                                   | no                                           |
+| 2     | Webhook enabled in LINE Developers              | done 2026-12-03 12:57                                     | given 2026-12-03                                   | no (FLOW never replies)                      |
+| 3     | Worker in DISABLED mode                         | done 2026-12-03 13:15                                     | given 2026-12-03                                   | no (no LINE client exists in this mode)      |
+| 4     | Single private canary (LIVE_TEST)               | done 2026-12-03 18:30                                     | given 2026-12-03 (`owner-canary-1`, cap 1, 60 min) | **yes: exactly 1 sent, to the owner's chat** |
+| 5     | LINE Login publication                          | owner (console)                                           | `Approve stage 5: publish LINE Login`              | no                                           |
+| 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                       | no                                           |
+| —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                  | —                                            |
 
 ## Stage 1 — LINE Messaging credentials (no activation effect) — DONE 2026-12-03
 
@@ -125,7 +128,20 @@ Containment (agent, or owner on the server console):
 
 ```n
 
-## Stage 4 — Single private canary (the first real message)
+## Stage 4 — Single private canary (the first real message) — DONE 2026-12-03
+
+Result: approval `Approve stage 4: canary owner-canary-1 cap 1 window 60`. Tooling commit `9f7812e`
+(strict per-session attempt cap in the database, `flow-admin canary-preflight/status`, gated
+`worker-canary` / `worker-canary-watch` / `worker-canary-end`), rehearsed on the rehearsal target
+(refusals R1–R7, no token so nothing could send), released as `20261203-175224-flow-9f7812e`
+(verify 35/35, promoted, persisted; worker not persisted). Canary worker 18:00:07–18:30:27, window
+to 18:59:47. Owner resumed at 18:25:07; the reminder (fire 18:30:00) was accepted by LINE at
+18:30:02.49 (HTTP 200, attempt 1, no retry); the watcher applied the audited server-side emergency
+stop at 18:30:03.99 and returned the worker to DISABLED. Ledger: 1 delivery in total, ACCEPTED, to
+`b924c380-0225-450b-8a41-d96feb02541f` only; 0 other or group deliveries; quota month committed 1,
+reserved 0; LINE usage 1/300. Owner confirmation of receipt and link: see EP05-PROGRESS.md.
+
+Plan as approved (kept for reference):
 
 Why tooling is still needed: the worker's PM2 definition pins `FLOW_OUTBOUND_MODE=DISABLED`, and
 the process environment overrides the protected configuration file, so no file edit can switch the
