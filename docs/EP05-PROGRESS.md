@@ -393,3 +393,13 @@ Real LINE messages sent in EP05: **0**.
 - `config.line-secrets` **0/2**: stage 1 owner input not yet given. Next step is the owner's (checklist stage 1); nothing activated.
 
 Real LINE messages sent in EP05: **0**.
+
+## Session 4 — 2026-12-03 12:44 +07:00 — Stage 1 approved ("Approve stage 1: LINE credentials"); paused on a missing credential
+
+- Credential file `production.env`: protected ACL (inheritance off; SYSTEM + This PC only, owner Administrators) on the file and both parent folders — PASS.
+- `LINE_CHANNEL_ACCESS_TOKEN`: present (stored 12:41:30 per `logs\secret-changes.log`), format OK. Validated read-only against LINE (token sent only to `api.line.me`, never printed): `GET /v2/bot/info` 200 — bot **Sally | PDA BLISS** `@138zyggc` (FLOW's bot, userId U2cf9…5b40), chat mode; quota limited 300/month, consumption 0. Webhook endpoint at LINE: an old development quick-tunnel URL, `active=false` (replaced in stage 2).
+- `LINE_MESSAGING_CHANNEL_SECRET`: **absent** — no audit-log entry, so the owner's run ended at the script's format check (32 lowercase hex) or was cancelled; nothing was written. `flow-set-secret.ps1` now prints the shape of a rejected value (length and character classes, never the value) so a repeat failure can be diagnosed; tested on a temporary copy (reject and accept paths). That test wrote one rehearsal line to `secret-changes.log`; a correction line was appended (real `rehearsal.env` unchanged).
+- Release `20261202-200256-flow-98c8275`: identity PASS (artifacts = manifest; no app/package/deploy change since commit `98c8275`). Non-interference baseline `shared\evidence\20261203-124353-baseline-pre-stage1.json` (23 shared PM2 apps, 21 public hostnames).
+- Deployment deliberately **held** until the channel secret is present: the API loads credentials at start, so deploying now would require a second restart, and the webhook would still answer 503. Production unchanged (release `0d54d5b`, EMERGENCY_STOP, outbound DISABLED, worker not registered).
+
+Real LINE messages sent in EP05: **0**.

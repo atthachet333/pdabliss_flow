@@ -25,7 +25,18 @@ $rules = @{
 $sec = Read-Host -AsSecureString "$Name (input hidden)"
 $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)
 try { $value = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-if ($value -cnotmatch $rules[$Name]) { $value = $null; Write-Host "The value does not have the expected format for $Name. Nothing was written." -ForegroundColor Yellow; exit 2 }
+if ($value -cnotmatch $rules[$Name]) {
+  # Shape only (never the value): enough to tell an empty paste, a different value or a stray
+  # character apart without revealing anything usable.
+  $shape = 'length {0}; uppercase letters: {1}; lowercase letters: {2}; digits: {3}; other characters: {4}' -f $value.Length,
+    $(if ($value -cmatch '[A-Z]') { 'yes' } else { 'no' }), $(if ($value -cmatch '[a-z]') { 'yes' } else { 'no' }),
+    $(if ($value -match '\d') { 'yes' } else { 'no' }), $(if ($value -match '[^A-Za-z0-9]') { 'yes' } else { 'no' })
+  $value = $null
+  Write-Host "The value does not have the expected format for $Name. Nothing was written." -ForegroundColor Yellow
+  Write-Host "Received: $shape." -ForegroundColor Yellow
+  if ($Name -eq 'LINE_MESSAGING_CHANNEL_SECRET') { Write-Host 'Expected: exactly 32 characters, digits 0-9 and lowercase a-f only (LINE Developers > Messaging API channel > Basic settings > Channel secret).' -ForegroundColor Yellow }
+  exit 2
+}
 $lines = @(Get-Content -LiteralPath $file | Where-Object { $_ -notmatch "^\s*$Name\s*=" })
 $lines += "$Name=$value"
 $value = $null
