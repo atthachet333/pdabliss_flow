@@ -270,6 +270,39 @@ Owner: open Sally's chat on a phone, tap each of the six buttons, confirm each o
 page. Rollback (immediate, no message sent): `rich-menu.js clear-default --execute --confirm=clear`
 (there was no previous default).
 
+## Stage 7 — Refined Sally release + Rich Menu V4 — DONE 2026-12-03
+
+Release `20261203-223608-flow-a8bc4eb` deployed passively (API, gateway; worker DISABLED;
+EMERGENCY_STOP unchanged; no message). Rich Menu V4 Sally Signature
+`richmenu-461eef90d2d671571d441ab45e8d26fb` is the default; EP03 menu
+`richmenu-961bb231bfc1262c1952a3b1c3f91874` kept for rollback. Evidence and rollback commands:
+`docs/EP05-SALLY-PREMIUM.md` §12, `docs/EP05-PROGRESS.md` session 5.
+
+## EP05 closing checklist (status 2026-12-03 22:47; nothing marked PASS without evidence)
+
+| #   | Acceptance item                          | Status                    | Evidence / what is missing                                                                                                                       |
+| --- | ---------------------------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | LINE Login publication                   | PASS                      | Stage 5 (owner published; config, health, pending restrictions verified)                                                                         |
+| 2   | Owner mobile acceptance                  | PARTIAL                   | Stage 4 receipt + deep link confirmed by the owner. Open: V4 six-button tap test; refined Flex never seen on a phone (needs an approved canary)   |
+| 3   | Multi-user authentication                | NOT TESTED (production)   | Automated suites PASS; production has 1 user. Needs the multi-user pilot                                                                         |
+| 4   | Invitation redemption                    | NOT TESTED (production)   | Automated suites PASS; 0 invitations in production                                                                                               |
+| 5   | Private appointment isolation            | NOT TESTED (production)   | Permission-matrix + MariaDB suites PASS; needs ≥ 2 real accounts                                                                                 |
+| 6   | Family / employee workspace behaviour    | NOT TESTED (production)   | Automated only; production has 1 PERSONAL workspace                                                                                              |
+| 7   | Group destination authorization          | NOT TESTED (production)   | Automated only; 0 groups; group push disabled in code                                                                                            |
+| 8   | Real group pilot                         | NOT STARTED               | Needs code change, release, group canary and owner approval (requirement 2)                                                                      |
+| 9   | Recurring appointments                   | NOT TESTED (production)   | Automated (EP02 series) only                                                                                                                     |
+| 10  | Bill reminders                           | NOT TESTED (production)   | Automated + 144-payload check of the deployed build; no real bill reminder sent                                                                  |
+| 11  | Safe permanent worker activation         | NOT AUTHORIZED            | PRODUCTION mode refused in code (requirement 3); the single-message canary authorization has expired                                            |
+| 12  | Automatic worker recovery after restart  | NOT DONE                  | Worker deliberately not persisted; needs approval, heartbeat alert, reboot drill (requirement 4)                                                 |
+| 13  | Quota exhaustion and recovery            | NOT TESTED (production)   | Automated engine tests only; usage 1/300                                                                                                         |
+| 14  | Emergency stop and safe resume           | PARTIAL                   | Stage 4: owner resume 18:25, server emergency stop 18:30 (v4). Standing RUNNING never exercised                                                  |
+| 15  | Backup retention and offsite recovery    | PARTIAL                   | Nightly task + retention, verified backups, restore drills PASS. Offsite copy and recovery measurement not set up (EP04 R7)                       |
+| 16  | Independent final production review      | NOT DONE                  | To be run after items 2–15 are decided                                                                                                           |
+| 17  | Refined visual release + Rich Menu V4    | PASS                      | Stage 7                                                                                                                                          |
+
+EP05 stays open until the owner decides each NOT TESTED / NOT DONE item (test, defer to a named
+episode, or accept the risk).
+
 ## Remaining requirements after EP05 activation (not authorized; each needs its own decision)
 
 1. **Multi-user pilot.** Choose 1–3 pilot users; each opens FLOW from the Rich Menu, requests
@@ -291,13 +324,13 @@ page. Rollback (immediate, no message sent): `rich-menu.js clear-default --execu
    then not processed; Administration Center shows it stale). Needs: approval to persist the
    worker (DISABLED now, production mode later) via a guarded persist step, a heartbeat-stale
    alert, and a reboot drill.
-5. **Final UX polish.** (a) Administration Center link from Settings / Owner Console; (b)
-   reminder template by actual lead time for same-day calendar reminders
-   (`selectReminderTemplate`); (c) default reminders — removal control and omitting defaults that
-   are already past; (d) Rich Menu labels: the artwork says "เพิ่มนัดหมาย" / "กลุ่มของฉัน" (EP03
-   brief: "สร้างนัด" / "กลุ่ม") — confirm or replace the artwork; (e) tooling: `rich-menu.js`
-   exits with a libuv assertion on Windows after a successful call (LINE 200; exit code
-   unreliable) — set `process.exitCode` instead of exiting while fetch handles close.
+5. **Final UX polish.** (a)–(c) DONE in release `a8bc4eb` (Administration Center links;
+   template by actual lead time; reminder editor with remove control and past-time explanation —
+   omitting past defaults automatically is still an owner decision); (d) Rich Menu labels —
+   the owner approved V4 with "เพิ่มนัดหมาย" / "กลุ่มของฉัน"; (e) OPEN — `rich-menu.js` exits
+   with a libuv assertion on Windows after a successful call (seen again at V4 set-default;
+   LINE 200, verified by read-back) — set `process.exitCode` instead of exiting while fetch
+   handles close.
 
 ## Optional shared-infrastructure items (not required for FLOW)
 

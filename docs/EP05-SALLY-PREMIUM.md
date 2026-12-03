@@ -231,3 +231,43 @@ for rollback and is frozen for comparison in `apps/web/src/showcase/premium-v1/`
   web 64/64, worker 10/10, typecheck, lint, Prettier, showcase exclusion, secret scan. Full
   release gates (incl. the MariaDB suite) run when the owner approves a design for deployment;
   a new release candidate is built from the approved commit then.
+
+## 12. Deployed and Rich Menu V4 active (2026-12-03 22:33–22:47 +07:00)
+
+Owner approvals: "Approve Sally redesign deploy" (refined premium Flex, all 20 scenarios) and
+"Approve Rich Menu V4 — Sally Signature" (conditional on the verified deployment). Visual
+identity: Friendly × Premium × Personal Assistant — refined Flex + original Sally artwork and
+approved expressions + Rich Menu V4.
+
+- **Release** `20261203-223608-flow-a8bc4eb` (commit `a8bc4eb`, refined code `eebe0f1`);
+  migrations byte-identical to the previous release (4 applied, 0 pending — migrate not run).
+- **Gates:** unit shared 105, design-system 14, API 204, worker 10, web 64, scripts 6; MariaDB
+  87/87; typecheck, lint, Prettier; production build + showcase exclusion; secret pattern scan
+  and configured-value scan (13 values × 812 files); doctor 29 PASS (DB identity / privilege
+  policy check included).
+- **Rehearsal:** verify 35/35; Sally images 33/33 byte-identical; gallery 404; worker DISABLED
+  9/9; rehearsal processes removed.
+- **Backup:** manual production backup `pdabliss_flow-production-20261203T154100Z-manual`
+  (SHA-256 `7276bde2…`), verified (checksum + GCM tag), isolated restore drill 0 problems.
+- **Production:** worker-stop → identity, control-init (EMERGENCY_STOP unchanged), start, verify
+  34/34, promote, persist (25 apps; worker not persisted) → worker DISABLED 9/9.
+- **Public:** Sally images 33/33 over HTTPS, byte-identical; 144 payload combinations from the
+  deployed build valid, no privacy leak, deep links 144/144, all 14 referenced image URLs 200
+  PNG; webhook 401 (unsigned / forged / tampered), 400 (malformed), 403 (wrong destination),
+  200 (signed, Sally's destination, empty events — records nothing, sends nothing).
+- **Rich Menu V4:** `richmenu-461eef90d2d671571d441ab45e8d26fb` from
+  `assets/rich-menu/rich-menu-v4.jpg` (SHA-256 `28af8691…`, JPEG 2500 × 1686, 175,634 B).
+  LINE read-back: image byte-identical; six areas and LIFF URLs exact; default =
+  `richmenu-461eef90…`; owner's chat has no per-user override (404 → the default applies).
+  `rich-menu.js set-default` returned LINE 200, then the known Windows libuv exit assertion
+  (result verified by read-back). The EP03 menu `richmenu-961bb231bfc1262c1952a3b1c3f91874`
+  (image `459a9423…`) is kept on LINE. V2, V3, V5 not uploaded.
+- **Rollback:**
+  - Rich Menu → EP03: `rich-menu.js set-default richmenu-961bb231bfc1262c1952a3b1c3f91874
+--execute --confirm=richmenu-961bb231bfc1262c1952a3b1c3f91874`
+  - Release → `9f7812e`: `flow-rollback.ps1 -Mode release -Confirm production -To
+D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261203-175224-flow-9f7812e`, then
+    `flow-deploy.ps1 -Target production -Release <that> -Step worker-start,worker-verify
+-Confirm production`. Candidate `4f21ae9` (premium v1) remains staged for comparison.
+- **Unchanged:** control EMERGENCY_STOP v4; outbound DISABLED; deliveries 1 (stage 4 canary);
+  LINE usage 1/300; no message sent.
