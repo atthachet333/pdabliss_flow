@@ -9,9 +9,11 @@ import {
 } from '@flow/shared';
 import {
   Bell,
+  BellRing,
   ChevronRight,
   Eye,
   History,
+  LayoutDashboard,
   Lock,
   LogOut,
   ShieldCheck,
@@ -67,6 +69,24 @@ export function SettingsPage() {
             title="คอนโซลเจ้าของระบบ"
             hint="อนุมัติผู้ใช้ เชิญ และจัดการกลุ่ม LINE"
             badge={pending}
+          />
+        ) : null}
+        {/* EP05: the Administration Center was reachable only by typing /admin. The server
+            authorizes every admin request; these links only appear for the same roles. */}
+        {me.permissions.ownerConsole ? (
+          <Row
+            to="/admin"
+            icon={LayoutDashboard}
+            title="ศูนย์ผู้ดูแลระบบ"
+            hint="ภาพรวมระบบ ผู้ใช้ กลุ่ม และบันทึกการตรวจสอบ"
+          />
+        ) : null}
+        {me.user.globalRole === 'OWNER' ? (
+          <Row
+            to="/admin/notifications"
+            icon={BellRing}
+            title="การแจ้งเตือนและ Sally"
+            hint="สถานะการส่ง LINE หยุด/เริ่มการส่ง และตัวอย่างข้อความ"
           />
         ) : null}
         <Row

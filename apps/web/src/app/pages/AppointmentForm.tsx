@@ -1095,11 +1095,12 @@ function ReminderEditor({
     setAdding(false);
   };
   // RD06: calculated times only — the label never implies a message is queued for delivery.
+  // EP05: clearer wording; the calculation and the saved rules are unchanged.
   const STATUS: Record<string, string> = {
-    SCHEDULED: 'คำนวณแล้ว',
-    PAST: 'เวลาผ่านไปแล้ว · จะไม่ส่ง',
+    SCHEDULED: 'ตั้งเวลาไว้',
+    PAST: 'เลยเวลาแล้ว · จะไม่ส่ง',
     DISABLED: 'ปิดอยู่',
-    DUPLICATE: 'ซ้ำกับรายการอื่น',
+    DUPLICATE: 'ซ้ำกับรายการอื่น · ส่งครั้งเดียว',
     CANCELLED: 'ยกเลิก',
   };
   const ISSUE: Record<string, string> = {
@@ -1109,6 +1110,15 @@ function ReminderEditor({
     'invalid-day-offset': 'วันไม่ถูกต้อง',
     'too-many': `ตั้งได้สูงสุด ${MAX_REMINDER_RULES} รายการ`,
   };
+  const { me } = useApp();
+  const same = (x: ReminderRuleDto, y: ReminderRuleDto) =>
+    x.kind === 'RELATIVE' && y.kind === 'RELATIVE'
+      ? x.offsetMinutes === y.offsetMinutes
+      : x.kind === 'CALENDAR' &&
+        y.kind === 'CALENDAR' &&
+        x.dayOffset === y.dayOffset &&
+        x.localTime === y.localTime;
+  const isDefault = (r: ReminderRuleDto) => me.preferences.defaultReminders.some((d) => same(d, r));
   const chronological = rules
     .map((rule, index) => ({ rule, index, calculated: calc?.reminders[index] }))
     .sort(
@@ -1116,20 +1126,44 @@ function ReminderEditor({
         (a.calculated?.fireAt?.getTime() ?? Number.MAX_SAFE_INTEGER) -
         (b.calculated?.fireAt?.getTime() ?? Number.MAX_SAFE_INTEGER),
     );
+  const scheduled = chronological.filter((x) => x.calculated?.status === 'SCHEDULED');
+  const past = chronological.filter((x) => x.calculated?.status === 'PAST');
+  const remove = (indexes: number[]) => onChange(rules.filter((_, j) => !indexes.includes(j)));
   return (
     <div className="rem">
-      {rules.length === 0 ? <p className="f-hint">ไม่มีการแจ้งเตือน</p> : null}
+      {rules.length === 0 ? (
+        <p className="f-hint">ไม่มีการแจ้งเตือน — Sally จะไม่ส่งข้อความสำหรับนัดนี้</p>
+      ) : calc ? (
+        <p className="rem__summary" aria-live="polite">
+          {scheduled.length ? (
+            <>
+              <strong>เวลาที่ตั้งให้ Sally แจ้งเตือน ({scheduled.length} ครั้ง):</strong>{' '}
+              {scheduled
+                .map((x) =>
+                  x.calculated?.fireAt ? fireText(x.calculated.fireAt.toISOString()) : '',
+                )
+                .join(' · ')}
+            </>
+          ) : (
+            <strong>ยังไม่มีเวลาที่จะแจ้งเตือน — ทุกรายการเลยเวลาแล้ว ปิดอยู่ หรือไม่ถูกต้อง</strong>
+          )}
+        </p>
+      ) : null}
       <ul className="rem__list">
         {chronological.map(({ rule: r, index: i, calculated: c }) => {
           const when = c?.fireAt ? fireText(c.fireAt.toISOString()) : '';
           const note = c?.issue ? ISSUE[c.issue] : c ? STATUS[c.status] : '';
+          const label = reminderLabelTh({ ...r, enabled: r.enabled ?? true }, itemKind);
           return (
             <li
               key={i}
               className={`rem__item${c && c.status !== 'SCHEDULED' ? ' rem__item--off' : ''}`}
             >
               <span className="rem__label">
-                {reminderLabelTh({ ...r, enabled: r.enabled ?? true }, itemKind)}
+                {label}{' '}
+                <span className={`tag ${isDefault(r) ? 'tag--muted' : 'tag--accent'}`}>
+                  {isDefault(r) ? 'ค่าเริ่มต้น' : 'เพิ่มเอง'}
+                </span>
               </span>
               <span className="rem__when f-num">
                 {when}
@@ -1146,17 +1180,38 @@ function ReminderEditor({
                 ) : null}
                 <button
                   type="button"
-                  className="icon-btn icon-btn--sm"
+                  className="link-btn rem__remove"
                   aria-label={`ลบ ${reminderLabelTh({ ...r, enabled: true }, itemKind)}`}
-                  onClick={() => onChange(rules.filter((_, j) => j !== i))}
+                  onClick={() => remove([i])}
                 >
-                  <X aria-hidden />
+                  <X aria-hidden className="inline-icon" /> ลบ
                 </button>
               </span>
             </li>
           );
         })}
       </ul>
+      {past.length ? (
+        <div className="rem__note">
+          <p className="f-hint">
+            เวลาแจ้งเตือนที่ผ่านไปแล้วตอนบันทึก (เช่น ค่าเริ่มต้น 06:00 ของนัดวันนี้) จะไม่ถูกส่ง
+            ลบออกจากนัดนี้ได้โดยไม่กระทบค่าเริ่มต้นของคุณ
+          </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon={X}
+            onClick={() => remove(past.map((x) => x.index))}
+          >
+            ลบรายการที่เลยเวลาแล้ว ({past.length})
+          </Button>
+        </div>
+      ) : null}
+      {rules.some(isDefault) ? (
+        <p className="f-hint">
+          รายการ “ค่าเริ่มต้น” มาจาก ตั้งค่า › ค่าเริ่มต้นการสร้างนัด — ลบหรือเพิ่มได้เฉพาะนัดนี้
+        </p>
+      ) : null}
       {rules.length < MAX_REMINDER_RULES ? (
         adding ? (
           <div className="rem__add">

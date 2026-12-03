@@ -193,6 +193,9 @@ export async function evaluateDelivery(
         offsetMinutes: rule.offsetMinutes,
         dayOffset: rule.dayOffset,
         localTime: rule.localTime,
+        allDay: a.allDay,
+        start: a.startAt,
+        fireAt: rule.fireAt,
       }),
     },
   };

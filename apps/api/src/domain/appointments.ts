@@ -1066,6 +1066,9 @@ export class AppointmentService {
       offsetMinutes: rule.offsetMinutes,
       dayOffset: rule.dayOffset,
       localTime: rule.localTime,
+      allDay: timing.allDay,
+      start: timing.startAt,
+      fireAt: rule.fireAt,
     });
     const sally = buildSallyMessage({
       template,
@@ -1084,6 +1087,7 @@ export class AppointmentService {
       now: rule.fireAt,
       detailUri: `${linkBase}${!minimal && !group ? '/appointments/preview' : '/today'}`,
       assetBaseUrl: linkBase,
+      audience: group ? 'group' : 'private',
     });
     return {
       preview: true as const,

@@ -983,7 +983,12 @@ export class NotificationEngine {
       dayOffset: ctx.rule.dayOffset,
       now,
       detailUri,
-      assetBaseUrl: this.config.assetBaseUrl,
+      // EP05: Sally's images are served by the FLOW web app itself; without a dedicated asset
+      // origin the https link origin is used (LINE fetches images over https only).
+      assetBaseUrl:
+        this.config.assetBaseUrl ??
+        (this.config.linkBase.startsWith('https://') ? this.config.linkBase : null),
+      audience: ctx.destination.kind === 'GROUP' ? 'group' : 'private',
     });
     const issues = validateSallyMessage(message);
     return issues.length ? { ok: false, issues } : { ok: true, message };

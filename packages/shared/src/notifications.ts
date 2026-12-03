@@ -252,6 +252,7 @@ export const SALLY_TEMPLATE_IDS = [
   'previous-day',
   'morning',
   'countdown',
+  'approaching',
   'at-time',
   'urgent',
   'bill-due',
@@ -267,21 +268,42 @@ export interface TemplateSelectionInput {
   offsetMinutes: number | null;
   dayOffset: number | null;
   localTime: string | null;
+  /**
+   * EP05: actual timing. For a same-day CALENDAR reminder of a timed appointment the template
+   * follows the real time left between the rule's fire time and the appointment start (a 18:30
+   * reminder for an 18:40 appointment is "approaching", not a morning summary). Omitted → the
+   * rule alone decides (EP03 behaviour).
+   */
+  allDay?: boolean;
+  start?: Date | null;
+  fireAt?: Date | null;
 }
 
-/** Urgent styling applies to very short countdowns and to the urgent category. */
-export const URGENT_OFFSET_MAX_MINUTES = 15;
+/** Urgent (coral) styling only very close to the start, or for the urgent category. */
+export const URGENT_OFFSET_MAX_MINUTES = 5;
+/** "Approaching" — the appointment is within half an hour. */
+export const APPROACHING_MAX_MINUTES = 30;
+/** A same-day calendar reminder this close to the start reads as a countdown, not a day summary. */
+export const SAME_DAY_COUNTDOWN_MAX_MINUTES = 180;
+
+function byLead(minutes: number, category: string): SallyTemplateId {
+  if (minutes <= 0) return category === 'urgent' ? 'urgent' : 'at-time';
+  if (minutes <= URGENT_OFFSET_MAX_MINUTES || category === 'urgent') return 'urgent';
+  if (minutes <= APPROACHING_MAX_MINUTES) return 'approaching';
+  return 'countdown';
+}
 
 export function selectReminderTemplate(i: TemplateSelectionInput): SallyTemplateId {
   if (i.kind === 'BILL') return 'bill-due';
   if (i.ruleKind === 'CALENDAR') {
     if ((i.dayOffset ?? 0) <= -1) return 'previous-day';
+    if (!i.allDay && i.start && i.fireAt) {
+      const lead = Math.round((i.start.getTime() - i.fireAt.getTime()) / 60_000);
+      if (lead <= SAME_DAY_COUNTDOWN_MAX_MINUTES) return byLead(lead, i.category);
+    }
     return 'morning';
   }
-  const m = i.offsetMinutes ?? 0;
-  if (m === 0) return i.category === 'urgent' ? 'urgent' : 'at-time';
-  if (m <= URGENT_OFFSET_MAX_MINUTES || i.category === 'urgent') return 'urgent';
-  return 'countdown';
+  return byLead(i.offsetMinutes ?? 0, i.category);
 }
 
 // ───────────────────────── Thai status labels (web + admin)

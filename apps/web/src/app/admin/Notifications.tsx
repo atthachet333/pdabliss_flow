@@ -51,9 +51,10 @@ const CONTROL_TEXT = {
 export const TEMPLATE_TEXT: Record<SallyTemplateId, string> = {
   'previous-day': 'แจ้งล่วงหน้า (วันก่อนนัด)',
   morning: 'เช้าวันนัด',
-  countdown: 'นับถอยหลังก่อนนัด',
+  countdown: 'นับถอยหลังก่อนนัด (เกิน 30 นาที)',
+  approaching: 'ใกล้ถึงเวลานัด (ไม่เกิน 30 นาที)',
   'at-time': 'ถึงเวลานัด',
-  urgent: 'ด่วน / ใกล้ถึงเวลามาก',
+  urgent: 'ด่วน / ใกล้ถึงเวลามาก (ไม่เกิน 5 นาที)',
   'bill-due': 'ครบกำหนดชำระบิล',
   changed: 'นัดมีการเปลี่ยนแปลง (ไม่ส่งอัตโนมัติ)',
   cancelled: 'ยกเลิกนัด (ไม่ส่งอัตโนมัติ)',
@@ -635,7 +636,13 @@ export function TemplatesPage() {
         allDay: t === 'bill-due',
         localDate,
         start:
-          t === 'urgent' ? new Date(now.getTime() + 5 * 60_000) : t === 'at-time' ? now : start,
+          t === 'urgent'
+            ? new Date(now.getTime() + 3 * 60_000)
+            : t === 'approaching'
+              ? new Date(now.getTime() + 10 * 60_000)
+              : t === 'at-time'
+                ? now
+                : start,
         timeZone: 'Asia/Bangkok',
         location: t === 'bill-due' ? null : 'ห้องประชุม 2',
         workspaceLabel: 'บริษัทตัวอย่าง',

@@ -13,6 +13,7 @@ import { isAppRoute } from './routes';
 const DEV_PAGES = import.meta.env.DEV || import.meta.env.MODE === 'showcase';
 const DesignShowcase = DEV_PAGES ? lazy(() => import('./showcase/DesignShowcase')) : null;
 const AuthStatesShowcase = DEV_PAGES ? lazy(() => import('./showcase/AuthStatesShowcase')) : null;
+const SallyGallery = DEV_PAGES ? lazy(() => import('./showcase/SallyGallery')) : null;
 const AuthApp = lazy(() => import('./auth/AuthApp'));
 
 function NotFound() {
@@ -83,6 +84,16 @@ export function App() {
           element={
             <Suspense fallback={<PageFallback />}>
               <AuthStatesShowcase />
+            </Suspense>
+          }
+        />
+      ) : null}
+      {SallyGallery ? (
+        <Route
+          path="/dev/sally-gallery"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <SallyGallery />
             </Suspense>
           }
         />

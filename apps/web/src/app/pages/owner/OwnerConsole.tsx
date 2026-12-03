@@ -6,10 +6,12 @@
 import { useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import {
+  BellRing,
   ChevronRight,
   CircleCheck,
   CircleX,
   Copy,
+  LayoutDashboard,
   Link2,
   MessageCircle,
   ScrollText,
@@ -85,6 +87,12 @@ function Home() {
           <NavRow to="/owner/groups" icon={MessageCircle} title="กลุ่ม LINE" />
         ) : null}
         <NavRow to="/owner/audit" icon={ScrollText} title="บันทึกการตรวจสอบ" />
+      </div>
+      <div className="stack">
+        <NavRow to="/admin" icon={LayoutDashboard} title="ศูนย์ผู้ดูแลระบบ (มุมมองเต็ม)" />
+        {me.user.globalRole === 'OWNER' ? (
+          <NavRow to="/admin/notifications" icon={BellRing} title="การแจ้งเตือนและ Sally" />
+        ) : null}
       </div>
       {me.user.globalRole === 'OWNER' ? <LineStatusPanel check={api.lineStatus} /> : null}
     </Page>

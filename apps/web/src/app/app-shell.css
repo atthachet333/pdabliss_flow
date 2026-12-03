@@ -766,6 +766,32 @@ html:has(.form) {
   align-items: center;
   gap: 4px;
 }
+.tag--accent {
+  background: var(--flow-mint, #a5efcb);
+  color: var(--flow-forest);
+}
+/* EP05: what Sally will send, at a glance */
+.rem__summary {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--cat-brand-tint);
+  color: var(--flow-forest);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.rem__remove {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 36px;
+  padding: 0 6px;
+}
+.rem__note {
+  display: grid;
+  gap: var(--sp-2);
+  justify-items: start;
+}
 .rem__add {
   display: grid;
   gap: var(--sp-2);
@@ -1346,7 +1372,8 @@ html:has(.form) {
 /* ───────── EP03 Sally Flex preview (renders the exact LINE payload) */
 .sfx {
   margin: 0;
-  max-width: 360px;
+  /* LINE "mega" bubble width */
+  max-width: 300px;
 }
 .sfx-bubble {
   overflow: hidden;
@@ -1371,8 +1398,7 @@ html:has(.form) {
   margin: 0;
 }
 .sfx-footer {
-  padding: 12px 16px 16px;
-  border-top: 1px solid #eef0ef;
+  border-top: 1px solid #e3e0d6;
 }
 .sfx-btn {
   display: flex;

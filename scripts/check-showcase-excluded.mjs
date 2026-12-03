@@ -11,6 +11,9 @@ const MARKERS = [
   'Design Showcase',
   'FLOW_AUTH_STATES_DEV_ONLY',
   '/dev/auth-states',
+  'FLOW_SALLY_GALLERY_DEV_ONLY',
+  '/dev/sally-gallery',
+  'buildLegacySallyMessage',
 ];
 
 if (!existsSync(dist)) {
