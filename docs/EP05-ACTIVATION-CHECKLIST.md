@@ -1,14 +1,14 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
 State on 2026-12-03 18:31: passive production deployment verified; Platform Owner bootstrapped
-and administration accepted; **stages 1–5 complete** (stage 4 accepted by the owner; LINE Login published 2026-12-03).
-Stage 6 prepared, not started. Each stage needs the
+and administration accepted; **stages 1–6 complete** (stage 4 accepted by the owner; LINE Login published; Rich Menu active
+2026-12-03 18:57). Owner mobile check of the six buttons pending. Each stage needs the
 owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
 stage is verified.
 
 Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker online in
 `DISABLED` mode (no LINE client; not in PM2 startup persistence; canary session `owner-canary-1` spent), LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
-unsigned → 401; FLOW never replies), no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
+unsigned → 401; FLOW never replies), Rich Menu `richmenu-961bb231…` active as Sally's default (six LIFF links), group delivery impossible (`allowGroupPush: false` in code),
 unrestricted `PRODUCTION` mode refused in code. LINE Login **Published** (any LINE user can sign in;
 new accounts are NEW/pending until the owner approves them). Real LINE messages sent: **1** (the approved stage 4
 canary to the owner's own chat; LINE usage 1/300).
@@ -27,7 +27,7 @@ Production release: `20261203-175224-flow-9f7812e` (stage 4 canary tooling; prom
 | 3     | Worker in DISABLED mode                         | done 2026-12-03 13:15                                     | given 2026-12-03                                   | no (no LINE client exists in this mode)      |
 | 4     | Single private canary (LIVE_TEST)               | done 2026-12-03 18:30                                     | given 2026-12-03 (`owner-canary-1`, cap 1, 60 min) | **yes: exactly 1 sent, to the owner's chat** |
 | 5     | LINE Login publication                          | done 2026-12-03 18:52                                     | given 2026-12-03                                   | no                                           |
-| 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                       | no                                           |
+| 6     | Rich Menu                                       | done 2026-12-03 18:57                                     | given 2026-12-03                                   | no                                           |
 | —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                  | —                                            |
 
 ## Stage 1 — LINE Messaging credentials (no activation effect) — DONE 2026-12-03
@@ -230,7 +230,23 @@ check: a second LINE account opens FLOW and lands on the pending-access screen.
 Containment: in the Owner Console, leave new requests unapproved or suspend a user; no deployment
 change is needed.
 
-## Stage 6 — Rich Menu (prepared; needs `Approve stage 6: Rich Menu`; stage 5 done)
+## Stage 6 — Rich Menu — DONE 2026-12-03
+
+Result (approval "Approve stage 6: Rich Menu", existing EP03 artwork): pre-activation read from the
+LINE API — default none (404), one menu `richmenu-961bb231bfc1262c1952a3b1c3f91874`
+(`flow-main-v0`, 2500 × 1686, chat bar "เมนู FLOW"), image SHA-256 `459a9423…aef6ee` (= EP03),
+six `uri` areas tiling the full image, each `https://liff.line.me/2012804685-QPWPdFGL/` + one of
+`today`, `appointments/new`, `calendar`, `groups`, `history`, `settings`; no development, tunnel or
+http URL. `set-default` at 18:57:01 → LINE 200; `GET /v2/bot/user/all/richmenu` = that id.
+Rollback: `rich-menu.js clear-default --execute --confirm=clear` (there was no previous default).
+Evidence: `shared\evidence\20261203-185642-rich-menu-pre-activation.json`,
+`20261203-185707-rich-menu-post-activation.json`.
+
+Owner mobile acceptance (pending): in Sally's chat, the menu "เมนู FLOW" shows the artwork; each
+button opens FLOW in LINE on the matching page — วันนี้ → Today, เพิ่มนัดหมาย → new appointment
+form, ปฏิทิน → Calendar, กลุ่มของฉัน → Groups, ประวัติ → History, ตั้งค่า → Settings.
+
+Prepared plan (kept for reference):
 
 Re-checked 2026-12-03 18:52 (read-only): still no default menu; one uploaded menu,
 `richmenu-961bb231…`, 6 areas.
@@ -253,6 +269,35 @@ Agent, after approval: `rich-menu.js inspect` → `set-default richmenu-961bb231
 Owner: open Sally's chat on a phone, tap each of the six buttons, confirm each opens the right FLOW
 page. Rollback (immediate, no message sent): `rich-menu.js clear-default --execute --confirm=clear`
 (there was no previous default).
+
+## Remaining requirements after EP05 activation (not authorized; each needs its own decision)
+
+1. **Multi-user pilot.** Choose 1–3 pilot users; each opens FLOW from the Rich Menu, requests
+   access and is approved in the Owner Console (approval creates their private chat). Accept on
+   real accounts: private appointments invisible to other users, pending users restricted, owner
+   Administration Center views. Notifications for pilot users need either a bounded LIVE_TEST
+   (≤ 2 approved destinations, cap ≤ 3, window ≤ 2 h) or permanent delivery (item 3).
+2. **Group pilot.** Group sending is disabled in code (`allowGroupPush: false`); enabling it needs a
+   code change, a new release and its own canary. Requires inviting Sally to a test group (join
+   event → group destination), group permissions, and a cost decision (one group message counts
+   once per member against the 300/month quota).
+3. **Permanent production delivery.** `PRODUCTION` outbound mode is refused in code (worker config
+   and engine). Needs: code change + release; monthly quota decision (free plan 300 messages; one
+   reminder costs 1 per private chat, members per group) with alerting before exhaustion;
+   delivery control RUNNING as the standing state; operational runbook (pause, emergency stop,
+   quota exhaustion, LINE outage); owner approval of a final canary in that mode.
+4. **Automatic worker recovery.** The worker is deliberately not in PM2 startup persistence: after
+   a reboot or PM2 resurrect the API and gateway return but the worker does not (reminders are
+   then not processed; Administration Center shows it stale). Needs: approval to persist the
+   worker (DISABLED now, production mode later) via a guarded persist step, a heartbeat-stale
+   alert, and a reboot drill.
+5. **Final UX polish.** (a) Administration Center link from Settings / Owner Console; (b)
+   reminder template by actual lead time for same-day calendar reminders
+   (`selectReminderTemplate`); (c) default reminders — removal control and omitting defaults that
+   are already past; (d) Rich Menu labels: the artwork says "เพิ่มนัดหมาย" / "กลุ่มของฉัน" (EP03
+   brief: "สร้างนัด" / "กลุ่ม") — confirm or replace the artwork; (e) tooling: `rich-menu.js`
+   exits with a libuv assertion on Windows after a successful call (LINE 200; exit code
+   unreliable) — set `process.exitCode` instead of exiting while fetch handles close.
 
 ## Optional shared-infrastructure items (not required for FLOW)
 

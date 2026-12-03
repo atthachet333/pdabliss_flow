@@ -506,3 +506,18 @@ Real LINE messages sent in EP05: **1** (the approved canary). No message sent si
 - Stage 6 re-checked read-only: no default rich menu; `richmenu-961bb231…` (6 areas) uploaded and unused.
 
 Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
+
+## Session 4 — 2026-12-03 18:55–18:58 +07:00 — Stage 6 COMPLETE (Rich Menu active)
+
+- Owner approval "Approve stage 6: Rich Menu" — activate the existing EP03 artwork.
+- Pre-activation (read-only, LINE Messaging API; evidence `20261203-185642-rich-menu-pre-activation.json`): default rich menu **none** (404) — rollback = `clear-default`; menu list = `richmenu-961bb231bfc1262c1952a3b1c3f91874` only; `flow-main-v0`, 2500 × 1686, `selected: true`, chat bar "เมนู FLOW"; stored image 200, 200,017 bytes, SHA-256 `459a9423229ccd3a09ead3270dd923bdd16f21e279a8e93dcdb7ed22e9aef6ee` (= EP03 upload); six `uri` areas tiling the full image (3 × 833/834 wide, 2 × 843 high): วันนี้ → `/today`, เพิ่มนัดหมาย → `/appointments/new`, ปฏิทิน → `/calendar`, กลุ่มของฉัน → `/groups`, ประวัติ → `/history`, ตั้งค่า → `/settings`, all `https://liff.line.me/2012804685-QPWPdFGL/…`; no localhost, tunnel, http, dev, staging or rehearsal URL. Auth config `{"authConfigured":true,"liffId":"2012804685-QPWPdFGL"}`; health 200. Baseline: LINE usage 1/300, 1 delivery, control EMERGENCY_STOP v4.
+- Activation 18:57:01: `rich-menu.js set-default richmenu-961bb231… --execute --confirm=richmenu-961bb231…` → LINE **200**. Node then exited with a libuv assertion (`UV_HANDLE_CLOSING`, Windows) — process exit only; the result was verified independently.
+- Post-activation (evidence `20261203-185707-rich-menu-post-activation.json`; its `defaultBefore` field holds the default read at that moment): `GET /v2/bot/user/all/richmenu` → 200 **`richmenu-961bb231…`**; same single menu, image hash and six areas.
+- Routes: `https://flow.pdabliss.com/<route>` 200 HTML and `https://liff.line.me/2012804685-QPWPdFGL/<route>` 200 for all six.
+- Access: activation changes no FLOW account — users: 1 (owner, ACTIVE/OWNER); unauthenticated `/api/v1/me`, `/appointments`, `/workspaces`, `/admin/users`, `/admin/access-requests`, `/admin/notifications` → 401; new sign-ins remain `NEW`/pending until owner approval (stage 5 verification).
+- No message sent: deliveries still 1 (the stage 4 canary); LINE usage **1/300 unchanged**; setting a default rich menu is not a message. Control EMERGENCY_STOP v4; worker DISABLED (worker-verify 7/7); worker error log empty since 18:31; API 0 5xx.
+- Doctor **29 PASS** (`20261203-185743-doctor-production.json`); non-interference **PASS** (`20261203-185749-noninterference.json`); `pm2.pid` 32820; `dump.pm2` unchanged since 17:58:20.
+- Pending: owner six-button mobile acceptance.
+- Remaining requirements recorded in the checklist ("Remaining requirements after EP05 activation"): multi-user pilot, group pilot, permanent production delivery, automatic worker recovery, final UX polish (incl. the three stage 4 observations, Rich Menu labels, `rich-menu.js` exit on Windows).
+
+Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
