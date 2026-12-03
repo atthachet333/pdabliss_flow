@@ -139,6 +139,9 @@ describe('development gateway', () => {
     mkdirSync(join(dist, 'line'));
     writeFileSync(join(dist, 'line', 'sally-avatar.png'), 'png');
     writeFileSync(join(dist, 'line', 'other.png'), 'png');
+    mkdirSync(join(dist, 'line', 'sally'));
+    writeFileSync(join(dist, 'line', 'sally', 'sally-face.png'), 'png');
+    writeFileSync(join(dist, 'line', 'sally', 'notes.txt'), 'x');
     writeFileSync(join(dist, '.env'), 'SECRET=1');
     upstream = createServer((req, res) => {
       seen.push(
@@ -284,6 +287,19 @@ describe('development gateway', () => {
     assert.equal(avatar.status, 200);
     assert.equal(avatar.headers['content-type'], 'image/png');
     for (const p of ['/line/other.png', '/line/', '/admin/notifications/secret'])
+      assert.equal((await hit('GET', p)).status, 404, p);
+    // EP05: Sally Flex images — flat PNG names in /line/sally/ only.
+    const face = await hit('GET', '/line/sally/sally-face.png');
+    assert.equal(face.status, 200);
+    assert.equal(face.headers['content-type'], 'image/png');
+    for (const p of [
+      '/line/sally/notes.txt',
+      '/line/sally/missing.png',
+      '/line/sally/',
+      '/line/sally/../../.env',
+      '/line/sally/%2e%2e/%2e%2e/.env',
+      '/line/sally/Sally-Face.PNG',
+    ])
       assert.equal((await hit('GET', p)).status, 404, p);
   });
 });

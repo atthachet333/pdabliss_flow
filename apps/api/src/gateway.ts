@@ -269,10 +269,13 @@ export function createGateway(opts: GatewayOptions): Server {
     }
 
     // EP03: the Sally avatar referenced by LINE Flex headers (one exact public file).
+    // EP05: the Sally premium images LINE fetches for Flex messages — flat PNG names in
+    // /line/sally/ only (no sub-folders, no other types).
     if (
       path.startsWith('/assets/') ||
       path === '/favicon.svg' ||
-      path === '/line/sally-avatar.png'
+      path === '/line/sally-avatar.png' ||
+      /^\/line\/sally\/[a-z0-9-]{1,60}\.png$/.test(path)
     ) {
       const file = normalize(join(root, path));
       if (file.startsWith(root + sep) && existsSync(file) && statSync(file).isFile()) {
