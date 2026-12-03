@@ -278,6 +278,26 @@ EMERGENCY_STOP unchanged; no message). Rich Menu V4 Sally Signature
 `richmenu-961bb231bfc1262c1952a3b1c3f91874` kept for rollback. Evidence and rollback commands:
 `docs/EP05-SALLY-PREMIUM.md` §12, `docs/EP05-PROGRESS.md` session 5.
 
+## Revised acceptance strategy — controlled internal production beta (owner, 2026-12-03)
+
+Remaining real-user acceptance moves into a 7-day internal beta (3–5 owner-selected participants,
+real production, private chats only). Plan, limits, stop conditions and approvals:
+`docs/EP05-INTERNAL-BETA.md`; operations: `docs/EP05-OPERATIONS-RUNBOOK.md`; independent review:
+`docs/EP05-CODEX-REVIEW-HANDOVER.md`.
+
+| Milestone                                            | Status (2026-12-03 23:25)                                                                                                    |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA     | NOT YET — technical work done and rehearsed (`20261203-232216-flow-af5336d`); waiting for the independent review and owner approvals |
+| B. INTERNAL BETA IN PROGRESS                         | NOT STARTED                                                                                                                  |
+| C. EP05 FINAL ACCEPTANCE                             | NOT STARTED                                                                                                                  |
+
+Closing-checklist items 3–7, 9, 10, 13 and the owner part of 2 are now **beta cases** (collected
+from ordinary use, reported honestly as tested / not tested). Items 11 (permanent sending), 12
+(worker recovery), 14 (emergency stop / resume) and 15 (backup) are **technical prerequisites**:
+implemented and tested where code was needed, activation needs the approvals in
+`EP05-INTERNAL-BETA.md` §9; offsite backup is still missing (accepted risk, not claimed as DR).
+Item 8 (group pilot) stays outside the beta. Item 16 is the independent review.
+
 ## EP05 closing checklist (status 2026-12-03 22:47; nothing marked PASS without evidence)
 
 | #   | Acceptance item                          | Status                    | Evidence / what is missing                                                                                                                       |

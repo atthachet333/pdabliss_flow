@@ -22,7 +22,7 @@ Nothing is marked PASS without evidence. Real-user cases not exercised during th
 
 | Prerequisite                            | Status                             | Evidence                                                                                                                                                                                                                        |
 | --------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Permanent production sending            | **Implemented, inactive**          | `d6672c3`: PRODUCTION mode (owner approval bound to target + label, expiry ≤ 120 days), never on rehearsal/dev/test; worker, engine and PM2 definition each refuse otherwise                                                    |
+| Permanent production sending            | **Implemented, inactive**          | `d6672c3` + `af5336d`: PRODUCTION mode (owner approval bound to target + label, expiry ≤ 120 days), never on rehearsal/dev/test; worker, engine and PM2 definition each refuse otherwise                                        |
 | Durable delivery controls               | Done (EP03–EP05)                   | Persistent control row; checked inside the send transaction; EMERGENCY_STOP v4 now                                                                                                                                              |
 | Emergency stop and safe resume          | Done + extended                    | Owner Console resume needs an explicit review after EMERGENCY_STOP; server `flow-admin emergency-stop`; **new circuit breakers** set an audited EMERGENCY_STOP (hourly/daily limit, uncertain delivery, ≥ 3 failures in a tick) |
 | Notification idempotency                | Done (EP03)                        | Unique dedupe key per appointment × destination × instant; one `X-Line-Retry-Key` per delivery; tests "never pushed twice"                                                                                                      |
@@ -37,10 +37,13 @@ Nothing is marked PASS without evidence. Real-user cases not exercised during th
 | Monitoring and recovery docs            | Done                               | `docs/EP05-OPERATIONS-RUNBOOK.md`; Admin Center worker/quota/control cards; `flow-admin production-status`                                                                                                                      |
 | Independent review                      | **Pending**                        | `docs/EP05-CODEX-REVIEW-HANDOVER.md`                                                                                                                                                                                            |
 
-Tests on `d6672c3`: unit shared 105, design-system 14, API 215, worker 12, web 64, scripts 8;
-MariaDB 94/94 (the 7 PRODUCTION engine tests also run on MariaDB); typecheck, lint, Prettier,
-secret scan. Release candidate `20261203-231512-flow-d6672c3`: rehearsal verify 35/35, worker
-DISABLED verified, `worker-production` refused on rehearsal. **Not deployed to production.**
+Tests on `af5336d`: unit shared 105, design-system 14, API 216, worker 12, web 64, scripts 8;
+MariaDB 95/95 (the 8 PRODUCTION engine tests also run on MariaDB); typecheck, lint, Prettier,
+secret scans. Release candidate **`20261203-232216-flow-af5336d`**: rehearsal verify 35/35,
+worker DISABLED verified, Sally images 33/33, gallery 404; `worker-production` refused on
+rehearsal (candidate `d6672c3`). `production-preflight` against real production (read-only):
+PASS — control EMERGENCY_STOP, 1 ACTIVE user, 1 private chat, 0 groups, 0 in flight, LINE 1/300,
+ledger = LINE (discrepancy 0). **Not deployed to production.**
 
 ## 3. Participants and access
 

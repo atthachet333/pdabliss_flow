@@ -555,3 +555,20 @@ Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
 - Pending owner: six-button check of V4 on the phone; first view of the refined Flex on a real device needs a separately approved canary.
 
 Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
+
+## Session 5 (continued) — 2026-12-03 22:55–23:25 +07:00 — Revised strategy: internal beta preparation
+
+- Owner decision: remaining acceptance through a controlled 7-day internal production beta (3–5 participants). Visual design frozen. No sending activated.
+- Audit of prerequisites against the code: idempotency, no-catch-up expiry, send-time authorization, durable control, safe resume, quota ledger, privacy-safe payloads already present (EP03–EP05). Missing: a production sending mode, automatic stops, reboot persistence, a quota preflight, a status report.
+- Implemented (`d6672c3`, `af5336d`):
+  - PRODUCTION mode bound to `owner-approved:production:<label>` with expiry ≤ 120 days, refused on any other target; private chats only (groups always suppressed); monthly FLOW budget per quota month in the database; LINE quota reserve; hourly/daily circuit breakers; any DELIVERY_UNCERTAIN or ≥ 3 failures in a tick → audited EMERGENCY_STOP.
+  - Tooling: PM2 PRODUCTION launch (complete approval or nothing starts; auto-restart with back-off); `worker-production` / `worker-production-end` / `worker-persist` (owner phrases); `persist` no longer blocked by a persisted worker; doctor accepts only the approved PRODUCTION launch and reports `worker.persistence`.
+  - `flow-admin production-preflight` and `production-status` (read-only, counts only).
+  - Fixes found during the work: emergency-stop audit metadata was silently dropped (keys not allow-listed); a possibly-sent retry stopped by expiry was recorded SUPPRESSED instead of DELIVERY_UNCERTAIN (LIVE_TEST too).
+- Tests: unit 105/14/216/12/64/8, MariaDB **95/95** (8 PRODUCTION engine tests on MemoryStore and MariaDB), typecheck, lint, Prettier, secret scans.
+- Candidate **`20261203-232216-flow-af5336d`**: rehearsal verify 35/35, worker DISABLED verified, Sally images 33/33; `worker-production` refused on rehearsal (`d6672c3`). Not deployed.
+- Production (read-only `production-preflight` from the candidate): PASS — EMERGENCY_STOP v4, 1 ACTIVE user, 1 private chat, 0 groups, 0 in flight, LINE 1/300, ledger discrepancy 0. Production itself unchanged (`a8bc4eb`, worker DISABLED, doctor 29 PASS at 23:11).
+- Docs: `EP05-INTERNAL-BETA.md`, `EP05-OPERATIONS-RUNBOOK.md`, `EP05-CODEX-REVIEW-HANDOVER.md`, `docs/beta/participant-notice-th.md`, `docs/beta/feedback-template-th.md`; checklist milestones A/B/C.
+- Beta log (BETA-nn findings, daily checks): to be appended here once the beta starts.
+
+Real LINE messages sent in EP05: **1** (stage 4 canary). None since.

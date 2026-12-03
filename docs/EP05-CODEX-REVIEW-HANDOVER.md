@@ -1,9 +1,9 @@
 # EP05 — Independent Technical Review Handover (before the internal beta)
 
-**Reviewer:** Codex (independent). **Commit under review:** `d6672c3` on `main`
-(`git log 4f21ae9..d6672c3` for EP05's last part; the EP04 review covered earlier code — repeat
+**Reviewer:** Codex (independent). **Commit under review:** `af5336d` on `main`
+(`git log 4f21ae9..af5336d` for EP05's last part; the EP04 review covered earlier code — repeat
 it only where this document marks evidence as changed). **Release candidate:**
-`D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261203-231512-flow-d6672c3` (rehearsed, not deployed).
+`D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261203-232216-flow-af5336d` (rehearsed, not deployed).
 **Production now:** `20261203-223608-flow-a8bc4eb`, control EMERGENCY_STOP, worker DISABLED,
 1 user, 1 delivery (stage 4 canary), LINE usage 1/300.
 
@@ -60,19 +60,21 @@ Specific questions:
   selection, gateway `/line/sally/<name>.png`, Rich Menu V4 (`richmenu-461eef90…`).
 - `d6672c3`: PRODUCTION mode, breakers, `production-preflight/-status`, `worker-production`,
   `worker-persist`, doctor changes, audit-metadata fix.
+- `af5336d`: a possibly-sent retry stopped by expiry / allow-list / group rule is recorded
+  DELIVERY_UNCERTAIN (was SUPPRESSED), so the breaker sees it.
 
 ## 4. How to verify (no production access needed)
 
 ```
 npm ci
 npm run typecheck && npm run lint && npm run format:check
-npm test                      # shared 105, design-system 14, api 215, worker 12, web 64, scripts 8
-npm run test:db               # MariaDB test database (94) — needs the local test DB credentials
+npm test                      # shared 105, design-system 14, api 216, worker 12, web 64, scripts 8
+npm run test:db               # MariaDB test database (95) — needs the local test DB credentials
 npm run build                 # includes the showcase-exclusion check
 npm run check:secrets
 ```
 
-PRODUCTION tests: `apps/api/tests/support/ep03.ts` → "EP05 PRODUCTION sending policy" (7, run on
+PRODUCTION tests: `apps/api/tests/support/ep03.ts` → "EP05 PRODUCTION sending policy" (8, run on
 MemoryStore and MariaDB); `apps/worker/tests/worker.test.ts` (approval/limits);
 `apps/api/tests/worker-runtime.test.ts`; `apps/api/tests/production-preflight.test.ts`;
 `scripts/ecosystem.test.mjs`.
