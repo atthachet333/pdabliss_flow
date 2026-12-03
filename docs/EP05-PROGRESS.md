@@ -403,3 +403,17 @@ Real LINE messages sent in EP05: **0**.
 - Deployment deliberately **held** until the channel secret is present: the API loads credentials at start, so deploying now would require a second restart, and the webhook would still answer 503. Production unchanged (release `0d54d5b`, EMERGENCY_STOP, outbound DISABLED, worker not registered).
 
 Real LINE messages sent in EP05: **0**.
+
+## Session 4 — 2026-12-03 12:46–12:51 +07:00 — Stage 1 COMPLETE (LINE credentials + release 98c8275)
+
+- Owner stored `LINE_MESSAGING_CHANNEL_SECRET` at 12:46:19 (`secret-changes.log`). Independent check (values never printed): both keys present once, formats valid, the secret equals no SECRET value in the other FLOW env files; file and both parent folders protected (SYSTEM + This PC only, inheritance off). Token read-only re-check: `GET /v2/bot/info` 200 (Sally | PDA BLISS `@138zyggc`), quota limited 300, consumption 0.
+- Deployment (elevated, shared daemon 2228): `identity,start,verify` on `20261202-200256-flow-98c8275` — **33/33 PASS** (both apps online r0 from this release, env hygiene 0/0, worker not registered, loopback listeners, served artifact = release, all boundaries, control EMERGENCY_STOP, API start-up identity). Evidence `shared\evidence\20261203-124811-verify-production.json`. API start-up: auth, webhook and messaging-read **configured**; API and gateway error logs empty.
+- Unsigned `POST /api/line/webhook` → **401 `SIGNATURE_MISSING`** locally and publicly (was 503); public `/api/health` 200.
+- Local signed self-test with 0 events (writes nothing): valid signature + Sally destination 200 `received 0`; other destination 403; tampered body 401.
+- **LINE's own webhook test** (`POST /v2/bot/channel/webhook/test` with `endpoint` = `https://flow.pdabliss.com/api/line/webhook`; does not change the channel's configuration): **success, HTTP 200** — the stored secret matches LINE's. Configured endpoint before and after: old development quick-tunnel URL, `active=false` — unchanged.
+- `promote` (CURRENT_RELEASE = `98c8275`, deploys.log from `0d54d5b`) and `persist` (only FLOW api/gateway differed; dump backup kept; dump 25 apps, worker not persisted) — PASS.
+- Non-interference vs `20261203-124353-baseline-pre-stage1.json`: **PASS** (23 shared PM2 apps, services, ports, 21 public hostnames). Doctor **28 PASS, 0 FAIL** (`20261203-124849-doctor-production.json`): release `98c8275`, line-secrets 2/2, db identity/migrations (4 applied, 0 pending) PASS, backup HEALTHY; PM2 daemons 2228 + 32820 and `pm2.pid` untouched.
+- Database: control EMERGENCY_STOP v2, 1 owner, 1 ACTIVE user, 0 deliveries.
+- Checklist corrected: the owner's private-chat destination is created `ACTIVE` at LINE sign-in (not by the webhook); the webhook adds friend status. Stage 2 owner steps made exact.
+
+Real LINE messages sent in EP05: **0**.

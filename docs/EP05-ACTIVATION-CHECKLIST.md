@@ -1,25 +1,24 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
-State on 2026-12-02: passive production deployment verified; Platform Owner bootstrapped and
-administration accepted. **Nothing below has been started.** Each stage needs the owner's explicit
-approval, given in chat with the exact phrase shown, and only after the previous stage is verified.
+State on 2026-12-03 12:50: passive production deployment verified; Platform Owner bootstrapped
+and administration accepted; **stage 1 complete**. Stages 2–6 not started. Each stage needs the
+owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
+stage is verified.
 
 Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker not
-registered, webhook unconfigured (answers 503), LINE Login unpublished, no Rich Menu, group
-delivery impossible (`allowGroupPush: false` in code), unrestricted `PRODUCTION` mode refused in
-code. Real LINE messages sent: 0.
+registered, LINE "Use webhook" OFF (FLOW's endpoint verifies signatures: unsigned → 401), LINE
+Login unpublished, no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
+unrestricted `PRODUCTION` mode refused in code. Real LINE messages sent: 0.
 
-Production release: `20261201-225022-flow-0d54d5b`. The next release
-`20261202-200256-flow-98c8275` (pushed commit `98c8275`) adds the worker fixes (PM2 entry, guarded
-start) and is rehearsed; it is deployed to production as part of stage 1 (API/gateway restart of a
-few seconds, full verify, promote, persist).
+Production release: `20261202-200256-flow-98c8275` (worker fixes; promoted and persisted
+2026-12-03 12:48). Previous release kept for rollback: `20261201-225022-flow-0d54d5b`.
 
 ## Dependency order
 
 | Stage | What                                            | Who                                                       | Approval phrase                                                  | Sends LINE messages?                         |
 | ----- | ----------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------- |
 | 0     | Owner administration acceptance                 | done 2026-12-01 23:38                                     | —                                                                | no                                           |
-| 1     | LINE Messaging credentials + release 98c8275    | owner (masked input) + agent                              | `Approve stage 1: LINE credentials`                              | no                                           |
+| 1     | LINE Messaging credentials + release 98c8275    | done 2026-12-03 12:50                                     | given 2026-12-03                                                 | no                                           |
 | 2     | Webhook enabled in LINE Developers              | owner (console) + agent verify                            | `Approve stage 2: webhook`                                       | no (FLOW never replies)                      |
 | 3     | Worker in DISABLED mode                         | agent                                                     | `Approve stage 3: worker DISABLED`                               | no (no LINE client exists in this mode)      |
 | 4     | Bounded canary (LIVE_TEST)                      | owner (Owner Console) + agent                             | `Approve stage 4: canary <session> cap <1-3> until <time ≤ 2 h>` | **yes, at most 1–3 to the owner's own chat** |
@@ -27,7 +26,15 @@ few seconds, full verify, promote, persist).
 | 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                                     | no                                           |
 | —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                                | —                                            |
 
-## Stage 1 — LINE Messaging credentials (no activation effect)
+## Stage 1 — LINE Messaging credentials (no activation effect) — DONE 2026-12-03
+
+Result: both credentials stored (protected ACL), token valid for bot **Sally | PDA BLISS**
+`@138zyggc` (quota 300/month, used 0), release `98c8275` deployed/verified (33/33), promoted and
+persisted; unsigned webhook → 401 (local and public); LINE's own signed webhook test against
+`https://flow.pdabliss.com/api/line/webhook` → 200 (secret matches; LINE configuration unchanged);
+doctor 28 PASS; non-interference PASS. Rollback if ever needed (owner-approved):
+`flow-deploy.ps1 -Target production -Release D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261201-225022-flow-0d54d5b -Step identity,start,verify,promote,persist -Confirm production`.
+The original instructions follow for reference.
 
 Owner, in LINE Developers → the **Messaging API** channel of the FLOW bot:
 
@@ -53,23 +60,36 @@ access become possible. FLOW still cannot send: no send/push/reply exists in the
 
 ## Stage 2 — Webhook (no outbound)
 
-Owner, LINE Developers → Messaging API tab:
+Owner, LINE Developers (developers.line.biz) → provider → the **Messaging API** channel of
+**Sally | PDA BLISS** (`@138zyggc`) → **Messaging API** tab → _Webhook settings_:
 
-1. **Webhook URL**: `https://flow.pdabliss.com/api/line/webhook` → **Verify** (expected: Success).
-2. **Use webhook**: ON.
-3. Leave the LINE Official Account's own auto-reply/greeting settings as they are now; FLOW never
-   replies to webhook events (those messages, if any, come from LINE, not from FLOW).
+1. **Webhook URL** → Edit → replace the old development address (`…trycloudflare.com/…`, inactive)
+   with exactly `https://flow.pdabliss.com/api/line/webhook` → **Update**.
+2. **Verify** → expected **Success** (already proven by LINE's own test API on 2026-12-03: 200).
+3. **Use webhook** → **ON**.
+4. Leave **Webhook redelivery** and **Error statistics aggregation** as they are. Leave the LINE
+   Official Account Manager's auto-reply and greeting messages as they are: FLOW never replies to
+   webhook events (any automatic reply comes from LINE's own settings, not from FLOW).
+5. Optional: if you are not yet Sally's LINE friend, add her now (a stage 4 prerequisite); the
+   follow event is then recorded. If you already are, do nothing.
 
-Agent then: confirms `webhook_events` are recorded with 200 responses and the bot destination check
-passes, no errors, control still EMERGENCY_STOP. Effect: FLOW records follow/unfollow/join events
-(friend status, private-chat destinations become ACTIVE) — prerequisite for any delivery.
+Containment for this stage: **Use webhook → OFF** (FLOW then receives nothing; nothing else
+changes).
+
+Agent then (read-only): LINE endpoint configuration (URL + active), FLOW API log — webhook requests
+answer 200, no 401/403/5xx; recorded `webhook_events` (types only — FLOW stores no message text);
+friend registry; control still EMERGENCY_STOP, outbound DISABLED, 0 deliveries; doctor;
+non-interference. Effect: FLOW records follow/unfollow/join events (friend status; group joins are
+recorded PENDING and never authorised automatically). Note: the owner's private-chat destination
+already exists (`ACTIVE`, created at LINE sign-in); the webhook adds friend status, which LINE
+requires for any push to that chat.
 
 ## Stage 3 — Worker in DISABLED mode (no outbound)
 
 Agent (after the approval phrase), on the promoted release:
 
 ```
-powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-deploy.ps1 -Target production -Release <promoted release> -Step worker-start,worker-verify -Confirm production
+powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-deploy.ps1 -Target production -Release D:\S2A_PROJECT\PDA_BLISS_FLOW\releases\20261202-200256-flow-98c8275 -Step worker-start,worker-verify -Confirm production
 ```
 
 Gates enforced by the step: control `EMERGENCY_STOP`, configuration `FLOW_OUTBOUND_MODE=DISABLED`,
