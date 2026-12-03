@@ -521,3 +521,16 @@ Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
 - Remaining requirements recorded in the checklist ("Remaining requirements after EP05 activation"): multi-user pilot, group pilot, permanent production delivery, automatic worker recovery, final UX polish (incl. the three stage 4 observations, Rich Menu labels, `rich-menu.js` exit on Windows).
 
 Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
+
+## Session 4 — 2026-12-03 19:00–19:45 +07:00 — Sally premium experience (implemented, candidate staged, not deployed)
+
+- Checkpoint verified first: Git clean at `1e84c59`; ledger 1 delivery (canary, ACCEPTED); control EMERGENCY_STOP v4; worker DISABLED (release `9f7812e`); LINE usage 1/300; default Rich Menu `richmenu-961bb231…`. Stage 4 owner acceptance (receipt and correct deep link) is on record above; no further real message is authorized.
+- Implemented (details, procedures and owner decisions: `docs/EP05-SALLY-PREMIUM.md`): design tokens; the whole Flex family rebuilt (gradient hero, Sally avatar from the approved artwork, speech card, icon rows, single CTA, explicit backgrounds, shrink-to-fit hero value); new `approaching` template and timing-aware selection (the canary's 18:30 → 18:40 reminder now reads "อีก 10 นาที"; urgent only ≤ 5 min); 3 Sally framings + 24 icons from approved art; gateway serves `/line/sally/<name>.png`; Rich Menu v2 candidate (2500 × 1686 JPEG, 191 KB, same spec hash `d95cbcc832aa`, validator clean); Administration Center / Notifications links in Settings and Owner Console; clearer reminder editor (default vs custom, schedule summary, past-time explanation, visible remove) with unchanged reminder semantics; dev-only preview gallery with before/after.
+- Commits `296f47c`, `ca1369d` (removed an intermediate render committed by mistake), `4f21ae9` (gateway fix found by rehearsal verification: every new image would have been 404).
+- Gates: shared 102, API 204, web 64, worker 14, design-system 10, scripts 6, MariaDB 87/87; typecheck, lint, Prettier clean; production bundle excludes the gallery and the frozen EP03 builder; secret pattern and configured-value scans clean.
+- Release candidate **`20261203-193412-flow-4f21ae9`** — rehearsal verify 35/35, 27/27 Sally images served as PNG, gallery 404; rehearsal stopped (first `stop` call needed a re-run — rehearsal tooling follow-up).
+- Previews (simulated): `D:\S2A_PROJECT\PDA_BLISS_FLOW\shared\evidence\ep05-sally-preview\` (light, dark, small screen, before/after, Rich Menu v2 + tap areas, current v0).
+- Production unchanged: release `9f7812e`, control EMERGENCY_STOP v4, worker DISABLED, 1 delivery, LINE usage 1/300, Rich Menu default unchanged, `pm2.pid` 32820, `dump.pm2` unchanged since 17:58:20. No LINE request was made for this work.
+- Awaiting owner: `Approve Sally redesign deploy`, then optionally `Approve Rich Menu v2`.
+
+Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
