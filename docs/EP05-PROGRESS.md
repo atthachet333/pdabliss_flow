@@ -457,6 +457,37 @@ Real LINE messages sent in EP05: **0**.
 - Canary: `worker-canary` 18:00:07, all gates PASS (control EMERGENCY_STOP, |offset| 0.039 s, owner's own ACTIVE chat `b924c380-0225-450b-8a41-d96feb02541f`, LINE friend, remaining 300, 0 due in window, session unused); worker LIVE_TEST r0, autorestart off, until 11:59:47Z; quota refresh ok; doctor 29 PASS with the canary online.
 - Run (audit + ledger): owner `notifications.resumed` 18:25:07; reminder materialized 18:27 (fire 18:30:00); ACCEPTED 18:30:02.49 — HTTP 200, attempts 1, LINE request id recorded, cost 1, session `owner-canary-1`; server-console `notification.control.emergency_stop` 18:30:03.99 (control v4); canary worker stopped, worker DISABLED 18:30:27 (`worker-canary-end` PASS).
 - Verification: exactly 1 delivery in the database (ACCEPTED, owner's chat), 0 to any other destination, 0 groups, no retry or second attempt; quota month 2026-12 committed 1, reserved 0; LINE consumption **0 → 1** (limit 300); worker-verify 7/7; doctor 29 PASS; non-interference PASS (`20261203-183113-noninterference.json`); `pm2.pid` 32820; canary worker error log empty.
-- Pending: owner confirmation that the message arrived and its link opened the appointment.
+- Owner acceptance: see the next entry.
 
 Real LINE messages sent in EP05: **1** (the approved canary).
+
+## Session 4 — 2026-12-03 18:31–18:40 +07:00 — Stage 4 owner acceptance
+
+Owner statement: notification from Sally received at 18:30 on 2026-12-03 in the private chat; appointment "ทดสอบระบบแจ้งเตือน Sally", 18:40, reminder 18:30; the Flex Message showed the correct title, date and time; its detail link opened the correct appointment.
+
+Independent verification (read-only database transaction as `flow_prod_app`, worker log, LINE read-only API, PM2; times UTC+7):
+
+- Appointment `a517b23f-…d572f`: title matches the owner's statement; start 18:40 (11:40Z); created by the OWNER 18:27:21.709 (`appointment.created`); cancelled by the OWNER 18:30:43.189 after delivery (`appointment.cancelled`, version 2 — rules recalculated to CANCELLED; the accepted delivery is unaffected).
+- Reminder rules saved: (0) CALENDAR same day 06:00 → fire 06:00; (1) RELATIVE 60 min before → fire 17:40; (2) CALENDAR same day 18:30 → fire 18:30. Rules 0 and 1 were already past at creation: the scheduler marks a rule PAST when its fire time is less than `REMINDER_MIN_LEAD_MS` (60 s) ahead (`packages/shared/src/reminder-rules.ts:183`, "never delivered"), and materialization only covers fire times from now − 10 min (`engine.ts` `materialize`). The worker tick at 18:27:31 materialized exactly **1** delivery; no delivery row exists for 06:00 or 17:40.
+- Delivery `1c868d26-…a27` (the only row in `notification_deliveries`): rule CALENDAR 18:30, destination `b924c380-0225-450b-8a41-d96feb02541f` (PRIVATE_USER, the owner's chat); created 18:27:31.304; fire/nextAttempt 18:30:00.000; expires 18:40:00; firstAttemptAt **18:30:02.113**; acceptedAt/completedAt **18:30:02.487** (374 ms); status ACCEPTED; **HTTP 200**; LINE request id recorded (not printed); attempts **1**; maybeSent 0; cost 1; reserved 0; quota month 2026-12; mode LIVE_TEST; session `owner-canary-1`; template `morning`.
+- Worker log: 18:30:02.082 quota refresh ok; 18:30:02.494 tick `claimed 1, outcomes {ACCEPTED: 1}`; no other claim, no retry, no error lines.
+- Destinations: 1 in total (PRIVATE_USER, ACTIVE); 0 groups. No delivery to any other destination.
+- Quota: `line_quota_months` 2026-12 — LINE read 18:30:01.611 providerUsed **0**, committed 1, reserved 0; LINE consumption API now **1** of 300 (0 → 1).
+- Control audit: `notifications.resumed` by the OWNER 18:25:07.204; `notification.control.emergency_stop` by the server console 18:30:03.990 (1.5 s after acceptance; control v4, still EMERGENCY_STOP).
+- Worker: canary worker stopped 18:30:07 (IPC shutdown); DISABLED worker started 18:30:17; now `flow-worker` online r0 mode DISABLED; worker-verify 7/7 (18:30:58).
+- Unrelated applications: non-interference **PASS** at 18:35 (`20261203-183508-noninterference.json`: shared PM2 apps, services, ports, 21 public hostnames unchanged); `pm2.pid` 32820; `dump.pm2` last written 17:58:20 by the approved persist (25 apps, worker not included).
+
+Stage 4 **ACCEPTED**.
+
+### Owner UX observations (for the EP05 final review; no change made now)
+
+1. **Administration Center navigation.** Add a direct link to the Administration Center from Settings and/or the Owner Console.
+2. **Flex template for reminders shortly before an appointment.** `selectReminderTemplate` (`packages/shared/src/notifications.ts:276–279`) returns `morning` for every same-day CALENDAR rule regardless of its time, so the 18:30 reminder for an 18:40 appointment used the morning-summary layout. Candidate: for same-day calendar rules choose by the actual lead time (≤ 15 min → `urgent`, otherwise `countdown`), keeping `morning` for early-day times.
+3. **Removing default reminders.** The saved rules were the two defaults (06:00 same day, 60 min before) plus the owner's 18:30; the defaults were not removed as intended (they were already past, so PAST and harmless here). Review the appointment form's default-reminder seeding (`apps/web/src/app/pages/AppointmentForm.tsx:275`, `prefs.defaultReminders`) and the remove control, and whether past defaults should be omitted on a same-day appointment.
+
+### Stages 5 and 6 prepared (checklist)
+
+- Stage 5 (LINE Login publication): owner console steps, effects (any LINE user can sign in, access stays per-user approved), agent checks, containment. Phrase `Approve stage 5: publish LINE Login`.
+- Stage 6 (Rich Menu): read-only `inspect` — menu `richmenu-961bb231…` (`flow-main-v0`, 6 areas) uploaded, no default menu; stored image downloaded and byte-identical to the EP03 upload (SHA-256 `459a9423…`), saved as `shared\evidence\rich-menu-flow-main-v0.png`; production LIFF id equals the menu's; six routes 200. Activation = `set-default`, rollback `clear-default`. Phrase `Approve stage 6: Rich Menu` (after stage 5).
+
+Real LINE messages sent in EP05: **1** (the approved canary). No message sent since.

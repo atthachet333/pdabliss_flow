@@ -1,8 +1,8 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
 State on 2026-12-03 18:31: passive production deployment verified; Platform Owner bootstrapped
-and administration accepted; **stages 1, 2, 3 and 4 complete** (stage 4: owner's confirmation of
-receipt and link pending). Stages 5–6 not started. Each stage needs the
+and administration accepted; **stages 1, 2, 3 and 4 complete** (stage 4 accepted by the owner 2026-12-03). Stages 5–6
+prepared, not started. Each stage needs the
 owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
 stage is verified.
 
@@ -139,7 +139,9 @@ to 18:59:47. Owner resumed at 18:25:07; the reminder (fire 18:30:00) was accepte
 18:30:02.49 (HTTP 200, attempt 1, no retry); the watcher applied the audited server-side emergency
 stop at 18:30:03.99 and returned the worker to DISABLED. Ledger: 1 delivery in total, ACCEPTED, to
 `b924c380-0225-450b-8a41-d96feb02541f` only; 0 other or group deliveries; quota month committed 1,
-reserved 0; LINE usage 1/300. Owner confirmation of receipt and link: see EP05-PROGRESS.md.
+reserved 0; LINE usage 1/300. **Owner acceptance** (2026-12-03): message received at 18:30 in the
+private chat; the Flex Message showed the correct title, date and time; its detail link opened the
+correct appointment. Evidence: EP05-PROGRESS.md, "Stage 4 owner acceptance".
 
 Plan as approved (kept for reference):
 
@@ -193,19 +195,48 @@ Containment at any time (server console, no web access needed):
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-rollback.ps1 -Mode contain -Confirm production
 
 ```
-## Stage 5 — LINE Login publication
+## Stage 5 — LINE Login publication (prepared; needs `Approve stage 5: publish LINE Login`)
 
-Owner, LINE Developers → the **LINE Login** channel → channel status **Developing → Published**.
-Until then only channel admins/testers can sign in (the owner already can). Publish only when
-other users should be able to request access; access is still approved per user in the Owner
-Console.
+What it changes: today only LINE Login channel admins/testers can sign in to FLOW (the owner can).
+After publication any LINE user can sign in; an unknown user only reaches the pending-access screen
+and sees nothing until the owner approves them in the Owner Console (EP02/EP04 tested). No LINE
+message is sent by this stage. It must precede stage 6: Rich Menu buttons are LIFF links, which only
+work for admins/testers while LINE Login is unpublished.
 
-## Stage 6 — Rich Menu
+Owner (LINE Developers console):
 
-Owner, LINE Official Account Manager (or Messaging API): create the Rich Menu with links of the
-form `https://liff.line.me/2012804685-QPWPdFGL/<route>` for the FLOW routes `today`, `calendar`,
-`appointments/new`, `groups`, `history`, `settings`. Agent verifies each deep link resolves to the
-production app (all routes are already served and checked).
+1. Provider → the **LINE Login** channel that owns LIFF `2012804685-QPWPdFGL` → channel status
+   **Developing → Published** → confirm. (LINE may not allow switching a published channel back to
+   Developing; access then stays controlled by per-user approval in the Owner Console.)
+2. Tell the agent it is done.
+
+Agent (read-only, immediately after): public health and `/api/auth/config` 200 without secrets,
+LIFF routes 200, API/gateway logs without 5xx, doctor, non-interference, journal. Optional owner
+check: a second LINE account opens FLOW and lands on the pending-access screen.
+
+Containment: in the Owner Console, leave new requests unapproved or suspend a user; no deployment
+change is needed.
+
+## Stage 6 — Rich Menu (prepared; needs `Approve stage 6: Rich Menu`, after stage 5)
+
+State (read-only `rich-menu.js inspect`, 2026-12-03 18:3x): the EP03 menu
+`richmenu-961bb231bfc1262c1952a3b1c3f91874` (`flow-main-v0`, 2500 × 1686, chat bar "เมนู FLOW",
+six areas) is uploaded on Sally's channel; there is **no default menu**, so no user sees it. Its
+stored image was downloaded read-only and is byte-identical to the EP03 upload (SHA-256
+`459a9423…aef6ee`): `D:\S2A_PROJECT\PDA_BLISS_FLOW\shared\evidence\rich-menu-flow-main-v0.png`.
+Panels: วันนี้ / เพิ่มนัดหมาย / ปฏิทิน (top), กลุ่มของฉัน / ประวัติ / ตั้งค่า (bottom), linking to
+`https://liff.line.me/2012804685-QPWPdFGL/` + `today`, `appointments/new`, `calendar`, `groups`,
+`history`, `settings`. Production `LINE_LIFF_ID` equals that LIFF id; all six routes return 200.
+
+The approval covers: this exact artwork and labels (or the owner supplies a replacement image,
+which then needs a validated new upload first) and making it the default menu for all of Sally's
+friends. No LINE message is sent.
+
+Agent, after approval: `rich-menu.js inspect` → `set-default richmenu-961bb231… --execute
+--confirm=richmenu-961bb231…` → read back the default id and areas → doctor, journal.
+Owner: open Sally's chat on a phone, tap each of the six buttons, confirm each opens the right FLOW
+page. Rollback (immediate, no message sent): `rich-menu.js clear-default --execute --confirm=clear`
+(there was no previous default).
 
 ## Optional shared-infrastructure items (not required for FLOW)
 
