@@ -671,14 +671,16 @@ export class NotificationEngine {
     }
     const mode = this.config.mode;
     const live = this.policy(null);
+    // A row that may already have reached LINE stays DELIVERY_UNCERTAIN whatever stops it now.
+    const notSent: DeliveryStatus = d.maybeSent ? 'DELIVERY_UNCERTAIN' : 'SUPPRESSED';
     if (live.allowList && !live.allowList.has(ctx.destination.id))
-      return this.finish(d, ['CLAIMED'], 'SUPPRESSED', {
+      return this.finish(d, ['CLAIMED'], notSent, {
         ...kindFix,
         reasonCode: 'not-in-allow-list',
         mode,
       });
     if (bounds.latest >= live.until)
-      return this.finish(d, ['CLAIMED'], 'SUPPRESSED', {
+      return this.finish(d, ['CLAIMED'], notSent, {
         ...kindFix,
         reasonCode: live.production ? 'production-window-closed' : 'live-test-window-closed',
         mode,
@@ -688,7 +690,7 @@ export class NotificationEngine {
     let cost: number | null = 1;
     if (ctx.destination.kind === 'GROUP') {
       if (this.deps.allowGroupPush === false || live.production)
-        return this.finish(d, ['CLAIMED'], 'SUPPRESSED', {
+        return this.finish(d, ['CLAIMED'], notSent, {
           ...kindFix,
           reasonCode: 'group-not-enabled',
           mode,

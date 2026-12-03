@@ -1428,6 +1428,35 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
       await w.h.close();
     });
 
+    it('a retry that may already have reached LINE stays DELIVERY_UNCERTAIN after the approval expires', async () => {
+      const w = await world(makeStore);
+      const appt = await w.create(w.a);
+      w.pusher.script.push({
+        kind: 'retryable',
+        status: null,
+        reason: 'provider-timeout',
+        sent: true,
+        retryAfterMs: null,
+      });
+      w.at(PREV_DAY);
+      const e = prod(w);
+      await e.refreshQuota();
+      await e.tick();
+      let d = byFire(await w.deliveries(appt.id), PREV_DAY);
+      assert.equal(d.status, 'RETRY_PENDING');
+      assert.equal(d.maybeSent, true);
+      // The approval ends before the retry: never sent again, and never reported as "not sent".
+      w.h.clock.t = d.nextAttemptAt.getTime() + 1000;
+      const expired = prod(w, { until: new Date(w.h.clock.t - 1) });
+      await expired.refreshQuota();
+      await expired.tick();
+      d = byFire(await w.deliveries(appt.id), PREV_DAY);
+      assert.equal(d.status, 'DELIVERY_UNCERTAIN');
+      assert.equal(w.pusher.calls.length, 1);
+      assert.equal(await control(w), 'EMERGENCY_STOP', 'uncertain state trips the breaker');
+      await w.h.close();
+    });
+
     it('EMERGENCY_STOP set by the owner blocks PRODUCTION sending', async () => {
       const w = await world(makeStore);
       const appt = await w.create(w.a);
