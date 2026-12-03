@@ -189,3 +189,45 @@ richmenu-961bb231bfc1262c1952a3b1c3f91874 --execute --confirm=richmenu-961bb231b
    (a behaviour change; currently they are shown as "จะไม่ส่ง" and removable).
 5. When the new design should first be seen on a phone: it needs a real delivery, which only an
    approved canary or the later permanent-delivery stage can produce.
+
+## 11. Final visual refinement (owner request after reviewing the export; commit `eebe0f1`)
+
+Targeted refinement — not a new episode. Template selection, delivery rules, privacy behaviour,
+engine, worker, database and PM2 untouched. Premium v1 (candidate `4f21ae9`) stays available
+for rollback and is frozen for comparison in `apps/web/src/showcase/premium-v1/`.
+
+- **Compact composition.** Countdown and start time appear once, in the header ("เริ่ม 18:40 น. ·
+  พฤหัส 3 ธ.ค.", year only when not this year); the date/time rows and the speech card are gone.
+  Body = Sally's one line (text spans) → category eyebrow → title (max 3 lines) → only place and
+  group. CTA `height: sm`. Measured bubble height, average of 20 scenarios: 300 px bubble
+  525 → 377 px (−28%), 260 px bubble 542 → 394 px (−27%).
+- **Sally's personality.** Transparent poses stand on the header's bottom edge (no circle), from
+  approved artwork only (`scripts/sally-assets.mjs`): `sally-portrait` / `sally-car` (reference,
+  background removed by edge flood fill) and `sally-calm` / `-attentive` / `-alert` /
+  `-thoughtful` (EP00 expression vectors empty / default / reminder / thoughtful, status badge
+  left out). Mood → pose: evening calm · morning/today portrait · upcoming car · approaching
+  attentive · now car · urgent alert · bill thoughtful · changed attentive · cancelled calm ·
+  privacy-safe bill attentive; FULL group messages show the car. "happy" stays reserved for
+  confirmed success (design-system rule); "error" is not used for reminders. New file names
+  only — LINE caches image URLs; existing images are never regenerated without `--force`.
+- **Copy.** Sally says what to do, not what the header says (e.g. approaching: "ได้เวลาเตรียมตัว
+  แล้วค่ะ เป็นกำลังใจให้นะคะ"; bill: "ชำระแล้วอย่าลืมบันทึกไว้ใน FLOW นะคะ"; cancelled: "หากต้องการ
+  นัดใหม่ เพิ่มใน FLOW ได้เลยค่ะ"). Group: "ทุกท่านคะ …". Lock-screen alt text leads with the
+  reminder ("[FLOW] อีก 10 นาที · <title> · <date time>"); privacy-safe alt unchanged in scope.
+- **Private context.** The production-test scenario is now a private appointment (category
+  "ส่วนตัว", no workspace label — the engine never labels the personal space), not "งานบริษัท".
+- **Validator/renderer.** Spans (only inside text, non-empty, hex colours) and keyword `margin`
+  added to `validateSallyMessage` and `SallyFlexView`.
+- **Rich Menu.** v2 Emerald Luxury unchanged (sha256 `d84b20b7…`); new v3 Ivory & Emerald, v4
+  Sally Signature, v5 Premium Hybrid (`scripts/rich-menu-render.mjs v3 v4 v5`), each JPEG
+  2500 × 1686, 175–196 KB, same spec (hash `d95cbcc832aa`), tap areas and LIFF routes; project
+  validator 0 issues each. Not uploaded, not activated.
+- **Review set** (`node scripts/sally-review-export.mjs refine <dir>` + `manifest`):
+  `D:\S2A_PROJECT\PDA_BLISS_FLOW\review\ep05-sally-premium\export\final-refinement\` — 20
+  scenario PNGs, three contact sheets (light, dark, 260 px), two v1 → refined comparisons,
+  four full-size menus, side by side, four mobile simulations, four tap-area overlays,
+  `verification.json`, `README.txt` (SHA-256 of every file).
+- **Tests run (affected only):** shared 105/105, API 204/204 (two copy assertions updated),
+  web 64/64, worker 10/10, typecheck, lint, Prettier, showcase exclusion, secret scan. Full
+  release gates (incl. the MariaDB suite) run when the owner approves a design for deployment;
+  a new release candidate is built from the approved commit then.
