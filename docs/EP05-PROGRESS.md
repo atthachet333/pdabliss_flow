@@ -385,3 +385,11 @@ Real LINE messages sent in EP05: **0**.
 - Owner checklist: [EP05-ACTIVATION-CHECKLIST.md](EP05-ACTIVATION-CHECKLIST.md) (stages 1–6 in dependency order with exact commands, console settings, approval phrases and containment).
 
 Real LINE messages sent in EP05: **0**.
+
+## Session 4 — 2026-12-03 12:31 +07:00 — resumed after usage-limit interruption
+
+- Git: `main` = `origin/main` at `5990379`, working tree clean, no stash: no unfinished work was lost. The worker fix (`304fb78`, `98c8275`) and the activation checklist (`5990379`) were complete and pushed before the interruption; no code changed since, so tests and the rehearsal were not repeated.
+- Production doctor (read-only, 12:31): **28 PASS, 0 FAIL** — release `0d54d5b`, flow-api/flow-gateway online r0, env hygiene 0/0, outbound DISABLED, worker not registered, backup HEALTHY (9.3 h), clock offset 0.021 s. Evidence `shared\evidence\20261203-123105-doctor-production.json`.
+- `config.line-secrets` **0/2**: stage 1 owner input not yet given. Next step is the owner's (checklist stage 1); nothing activated.
+
+Real LINE messages sent in EP05: **0**.
