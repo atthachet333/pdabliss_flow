@@ -534,3 +534,5 @@ Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
 - Awaiting owner: `Approve Sally redesign deploy`, then optionally `Approve Rich Menu v2`.
 
 Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
+
+- 19:50: owner review page created locally (no publishing service): `D:\S2A_PROJECT\PDA_BLISS_FLOW\review\ep05-sally-premium\index.html` — before/after, all 20 scenarios (light, dark, small screen), Rich Menu current vs v2 candidate with tap areas, approval options; 11 local assets (previews, Rich Menu images, IBM Plex Sans Thai), 0 external references; opened in the default browser. Production unchanged.

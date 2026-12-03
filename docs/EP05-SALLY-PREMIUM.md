@@ -129,7 +129,10 @@ missing optional data, no images, privacy-safe and group. A frozen copy of the E
 `D:\S2A_PROJECT\PDA_BLISS_FLOW\shared\evidence\ep05-sally-preview\`: `sally-light.png`,
 `sally-dark.png` (dark chat), `sally-small.png` (260 px bubble), `sally-compare.png`
 (before/after), `rich-menu-v2.jpg`, `rich-menu-v2-areas.jpg`, `rich-menu-current-v0.png`.
-LINE draws Flex with the device font and its own metrics, so line breaks can differ slightly on a
+Owner review page (self-contained, offline, synthetic data only; local fonts and images, no
+external references): `D:\S2A_PROJECT\PDA_BLISS_FLOW
+eview\ep05-sally-premium\index.html`
+(assets in its `assets\` folder). LINE draws Flex with the device font and its own metrics, so line breaks can differ slightly on a
 phone; the first real-device check is the owner's next approved delivery.
 
 ## 8. Verification
