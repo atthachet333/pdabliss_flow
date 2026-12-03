@@ -1,15 +1,16 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
 State on 2026-12-03 18:31: passive production deployment verified; Platform Owner bootstrapped
-and administration accepted; **stages 1, 2, 3 and 4 complete** (stage 4 accepted by the owner 2026-12-03). Stages 5–6
-prepared, not started. Each stage needs the
+and administration accepted; **stages 1–5 complete** (stage 4 accepted by the owner; LINE Login published 2026-12-03).
+Stage 6 prepared, not started. Each stage needs the
 owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
 stage is verified.
 
 Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker online in
 `DISABLED` mode (no LINE client; not in PM2 startup persistence; canary session `owner-canary-1` spent), LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
-unsigned → 401; FLOW never replies), LINE Login unpublished, no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
-unrestricted `PRODUCTION` mode refused in code. Real LINE messages sent: **1** (the approved stage 4
+unsigned → 401; FLOW never replies), no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
+unrestricted `PRODUCTION` mode refused in code. LINE Login **Published** (any LINE user can sign in;
+new accounts are NEW/pending until the owner approves them). Real LINE messages sent: **1** (the approved stage 4
 canary to the owner's own chat; LINE usage 1/300).
 
 Production release: `20261203-175224-flow-9f7812e` (stage 4 canary tooling; promoted and persisted
@@ -25,7 +26,7 @@ Production release: `20261203-175224-flow-9f7812e` (stage 4 canary tooling; prom
 | 2     | Webhook enabled in LINE Developers              | done 2026-12-03 12:57                                     | given 2026-12-03                                   | no (FLOW never replies)                      |
 | 3     | Worker in DISABLED mode                         | done 2026-12-03 13:15                                     | given 2026-12-03                                   | no (no LINE client exists in this mode)      |
 | 4     | Single private canary (LIVE_TEST)               | done 2026-12-03 18:30                                     | given 2026-12-03 (`owner-canary-1`, cap 1, 60 min) | **yes: exactly 1 sent, to the owner's chat** |
-| 5     | LINE Login publication                          | owner (console)                                           | `Approve stage 5: publish LINE Login`              | no                                           |
+| 5     | LINE Login publication                          | done 2026-12-03 18:52                                     | given 2026-12-03                                   | no                                           |
 | 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                       | no                                           |
 | —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                  | —                                            |
 
@@ -195,7 +196,19 @@ Containment at any time (server console, no web access needed):
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-rollback.ps1 -Mode contain -Confirm production
 
 ```
-## Stage 5 — LINE Login publication (prepared; needs `Approve stage 5: publish LINE Login`)
+## Stage 5 — LINE Login publication — DONE 2026-12-03
+
+Result: owner published the FLOW LINE Login channel (approval "Approve stage 5: publish LINE
+Login"). Verified: public auth config `{"authConfigured":true,"liffId":"2012804685-QPWPdFGL"}`
+(no secrets); health and all SPA routes 200; every protected API 401 without a session; sign-in
+refuses a foreign origin (403) and an invalid token (401); a new LINE account is created `NEW`/USER
+and only the owner's approval activates it and creates its private chat (code + 47 tests); the
+owner account is unchanged (ACTIVE/OWNER); no new accounts yet; 0 API 5xx; control
+EMERGENCY_STOP, worker DISABLED, LINE usage 1/300; doctor 29 PASS; non-interference PASS.
+The channel's published status itself is not readable with FLOW's credentials: the owner's console
+is the record; first real proof is a second LINE account reaching the pending-access screen.
+
+Prepared plan (kept for reference):
 
 What it changes: today only LINE Login channel admins/testers can sign in to FLOW (the owner can).
 After publication any LINE user can sign in; an unknown user only reaches the pending-access screen
@@ -217,7 +230,10 @@ check: a second LINE account opens FLOW and lands on the pending-access screen.
 Containment: in the Owner Console, leave new requests unapproved or suspend a user; no deployment
 change is needed.
 
-## Stage 6 — Rich Menu (prepared; needs `Approve stage 6: Rich Menu`, after stage 5)
+## Stage 6 — Rich Menu (prepared; needs `Approve stage 6: Rich Menu`; stage 5 done)
+
+Re-checked 2026-12-03 18:52 (read-only): still no default menu; one uploaded menu,
+`richmenu-961bb231…`, 6 areas.
 
 State (read-only `rich-menu.js inspect`, 2026-12-03 18:3x): the EP03 menu
 `richmenu-961bb231bfc1262c1952a3b1c3f91874` (`flow-main-v0`, 2500 × 1686, chat bar "เมนู FLOW",

@@ -491,3 +491,18 @@ Stage 4 **ACCEPTED**.
 - Stage 6 (Rich Menu): read-only `inspect` — menu `richmenu-961bb231…` (`flow-main-v0`, 6 areas) uploaded, no default menu; stored image downloaded and byte-identical to the EP03 upload (SHA-256 `459a9423…`), saved as `shared\evidence\rich-menu-flow-main-v0.png`; production LIFF id equals the menu's; six routes 200. Activation = `set-default`, rollback `clear-default`. Phrase `Approve stage 6: Rich Menu` (after stage 5).
 
 Real LINE messages sent in EP05: **1** (the approved canary). No message sent since.
+
+## Session 4 — 2026-12-03 18:45–18:53 +07:00 — Stage 5 COMPLETE (LINE Login published)
+
+- Owner approval "Approve stage 5: publish LINE Login"; owner changed the FLOW LINE Login channel to **Published** in LINE Developers. (Channel publication status is not readable with FLOW's credentials; the owner's console is the record.)
+- Authentication configuration (public, `https://flow.pdabliss.com/api/auth/config`): 200 `{"authConfigured":true,"liffId":"2012804685-QPWPdFGL"}` — no secret, token, connection string or LINE user id; LIFF id equals the production configuration and the Rich Menu links.
+- Public health: `/api/health` 200, `/` 200, SPA routes `/today`, `/appointments/new`, `/calendar`, `/groups`, `/history`, `/settings`, `/admin` 200.
+- Protected data without a session: `/api/v1/me`, `/appointments`, `/workspaces`, `/admin/health`, `/admin/users`, `/admin/access-requests`, `/admin/notifications`, `/api/auth/session` → **401**.
+- Sign-in endpoint `POST /api/auth/line`: foreign origin → 403 `ORIGIN_DENIED`; site origin with a forged token → 401 (`id-token-malformed`, rejected before any LINE call).
+- Access-request workflow (code): first sign-in creates the account `NEW`, role USER (`identity.ts:155–164`); a request moves it to `PENDING`; only the owner's approval sets `ACTIVE` and creates the private chat destination (`identity.ts:256–261`); every v1 route requires `ACTIVE` by default (`v1.ts:167` → `context.ts:85`, 403 `ACCOUNT_<status>`). Re-run on this commit: `auth`, `permission-matrix`, `consolidated` suites **47/47** — incl. "denies by default; approve requires a live request", "pending users have a session but cannot reach protected endpoints and see no private data", "the same pending user cannot open duplicate requests", "access requests show a masked, server-verified LINE id".
+- Database (read-only): 1 user — the owner, ACTIVE/OWNER, authzVersion 3, last sign-in 18:21; access requests: 1 APPROVED (the owner's); no new accounts or requests since publication; 1 private destination (owner); 0 groups; no audit events since 18:31. API log since 17:58: 146 lines, **0 5xx**, sign-ins: 2 approved (owner, before the canary) + 1 malformed (agent probe); API/gateway error logs empty.
+- Safety: control EMERGENCY_STOP v4; worker online DISABLED (worker-verify 7/7); deliveries: 1 (the accepted canary); LINE usage 1/300 (unchanged).
+- Doctor **29 PASS** (`20261203-185214-doctor-production.json`); non-interference **PASS** (`20261203-185220-noninterference.json`); `pm2.pid` 32820; `dump.pm2` unchanged since 17:58:20.
+- Stage 6 re-checked read-only: no default rich menu; `richmenu-961bb231…` (6 areas) uploaded and unused.
+
+Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
