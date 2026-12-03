@@ -265,7 +265,7 @@ export function defineEp03(
       assert.equal(w.pusher.calls[0]?.retryKey, d.retryKey);
       assert.equal(w.pusher.calls[0]?.to, w.alice.line);
       const msg = JSON.stringify(w.pusher.calls[0]?.messages);
-      assert.ok(msg.includes('พรุ่งนี้มีนัดนะคะ'));
+      assert.ok(msg.includes('"altText":"[FLOW] พรุ่งนี้มีนัด'));
       assert.ok(msg.includes(`https://liff.line.me/1000000001-AbCdEfGh/appointments/${appt.id}`));
       assert.ok(!msg.includes('postback'), 'no postback actions');
       const m = await w.s.getQuotaMonth('2026-11');
@@ -432,7 +432,7 @@ export function defineEp03(
       await live.refreshQuota();
       await live.tick();
       const sent = JSON.stringify(w.pusher.calls.at(-1)?.messages);
-      assert.ok(sent.includes('พรุ่งนี้ครบกำหนดชำระนะคะ') && sent.includes('450.00 บาท'), sent);
+      assert.ok(sent.includes('ครบกำหนดชำระพรุ่งนี้') && sent.includes('450.00 บาท'), sent);
     });
 
     it('suspension and revocation suppress queued private deliveries; reinstatement never replays them', async () => {

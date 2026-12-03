@@ -8,7 +8,9 @@
  * → validateSallyMessage. Synthetic data only; nothing is sent. Rendering is a SIMULATION of the
  * LINE client (device fonts and metrics differ) — see SallyFlexView.
  *
- * Query: ?theme=dark · ?w=260 (small screen) · ?set=compare (before/after) · ?only=<id>
+ * Query: ?theme=dark · ?w=260 (small screen) · ?only=<id> · ?ids=<id>,<id>
+ *        ?set=compare (EP03 production design → current) ·
+ *        ?set=compare&base=premium (premium v1, candidate 4f21ae9 → refined)
  */
 import {
   buildSallyMessage,
@@ -20,6 +22,7 @@ import {
 } from '@flow/shared';
 import { SallyFlexView } from '../components/SallyFlexView';
 import { buildLegacySallyMessage } from './legacy-sally-flex';
+import { buildPremiumV1SallyMessage } from './premium-v1/sally-flex';
 
 const TZ = 'Asia/Bangkok';
 const ASSETS = 'https://flow.pdabliss.com';
@@ -92,11 +95,15 @@ const SCENARIOS: Scenario[] = [
     fireAt: minutesBefore(meeting, 10),
   },
   {
+    // The real test was a PRIVATE appointment in the owner's personal space: category
+    // "ส่วนตัว", no workspace label (the engine never labels the personal space), no place.
     id: 'canary',
-    label: 'กรณีทดสอบจริง 3 ธ.ค.: ตั้ง 18:30 สำหรับนัด 18:40',
+    label: 'กรณีทดสอบจริง 3 ธ.ค.: นัดส่วนตัว ตั้ง 18:30 สำหรับนัด 18:40',
     rule: { ruleKind: 'CALENDAR', offsetMinutes: null, dayOffset: 0, localTime: '18:30' },
     input: {
       ...base,
+      category: 'personal',
+      workspaceLabel: null,
       title: 'ทดสอบระบบแจ้งเตือน Sally',
       localDate: '2026-12-03',
       start: at('2026-12-03', '18:40'),
@@ -281,6 +288,15 @@ function build(s: Scenario) {
   return { template, detailUri, message, issues, bytes };
 }
 
+function premiumV1(s: Scenario, template: ReturnType<typeof build>['template']) {
+  return buildPremiumV1SallyMessage({
+    ...s.input,
+    template,
+    now: s.fireAt,
+    detailUri: `${LIFF}${s.path ?? '/appointments/3f2c9a7e-1b4d-4c8e-9a51-6d0e2b7f8c11'}`,
+  });
+}
+
 function legacy(s: Scenario) {
   // EP03 rule: every same-day calendar reminder was "morning"; ≤ 15 min relative was "urgent".
   const t =
@@ -309,11 +325,15 @@ export default function SallyGallery() {
   const width = Number(q.get('w') ?? 300);
   const only = q.get('only');
   const compare = q.get('set') === 'compare';
-  const list = SCENARIOS.filter(
-    (s) =>
-      (!only || s.id === only) &&
-      (!compare || ['canary', 'morning', 'approaching', 'bill'].includes(s.id)),
-  );
+  const premium = q.get('base') === 'premium';
+  const ids =
+    q.get('ids')?.split(',') ??
+    (compare
+      ? premium
+        ? ['canary', 'previous-day', 'morning', 'urgent', 'bill', 'group']
+        : ['canary', 'morning', 'approaching', 'bill']
+      : null);
+  const list = SCENARIOS.filter((s) => (!only || s.id === only) && (!ids || ids.includes(s.id)));
   const chat = dark ? '#121417' : '#8FA9C4';
   const ink = dark ? '#E8ECEA' : '#0B211C';
   return (
@@ -322,7 +342,8 @@ export default function SallyGallery() {
       style={{ background: chat, minHeight: '100vh', padding: 24, color: ink }}
     >
       <h1 style={{ margin: '0 0 4px', fontSize: 22 }}>
-        Sally · LINE Flex {compare ? 'before / after' : 'gallery'}
+        Sally · LINE Flex{' '}
+        {compare ? (premium ? 'premium v1 → refined' : 'before / after') : 'gallery'}
       </h1>
       <p style={{ margin: '0 0 20px', fontSize: 13, opacity: 0.85 }}>
         Simulated rendering of the exact payloads (synthetic data, nothing sent). LINE uses the
@@ -342,7 +363,7 @@ export default function SallyGallery() {
         {list.flatMap((s) => {
           const r = build(s);
           const card = (title: string, message: unknown, meta: string) => (
-            <section key={`${s.id}-${title}`} style={{ width: width + 24 }}>
+            <section key={`${s.id}-${title}`} data-id={s.id} style={{ width: width + 24 }}>
               <h2 style={{ fontSize: 13, margin: '0 0 6px', fontWeight: 700 }}>{title}</h2>
               <p style={{ fontSize: 11, margin: '0 0 8px', opacity: 0.8 }}>{meta}</p>
               <div style={{ width }}>
@@ -350,14 +371,25 @@ export default function SallyGallery() {
               </div>
             </section>
           );
+          const v1 = premium ? premiumV1(s, r.template) : null;
           return compare
             ? [
+                v1
+                  ? card(
+                      `Premium v1 · ${s.label}`,
+                      v1,
+                      `candidate 4f21ae9 · ${new TextEncoder().encode(JSON.stringify(v1)).length} bytes`,
+                    )
+                  : card(
+                      `ก่อน · ${s.label}`,
+                      legacy(s),
+                      'EP03 design as sent in production (no images)',
+                    ),
                 card(
-                  `ก่อน · ${s.label}`,
-                  legacy(s),
-                  'EP03 design as sent in production (no images)',
+                  `${premium ? 'Refined' : 'หลัง'} · ${s.label}`,
+                  r.message,
+                  `template ${r.template} · ${r.bytes} bytes`,
                 ),
-                card(`หลัง · ${s.label}`, r.message, `template ${r.template} · ${r.bytes} bytes`),
               ]
             : [
                 card(

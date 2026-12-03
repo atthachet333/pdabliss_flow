@@ -1,17 +1,24 @@
 /**
- * Sally notification family — LINE Flex Message JSON for real deliveries (EP03, redesigned EP05).
+ * Sally notification family — LINE Flex Message JSON for real deliveries (EP03, redesigned EP05,
+ * refined EP05 final visual refinement).
  *
- * One premium composition, styled only through ./sally-design.ts tokens:
- *   hero     gradient band in the category's mood · category chip · the key value (time left,
- *            start time, amount, "พรุ่งนี้") · Sally (approved artwork framing) in a ringed avatar
- *   speech   Sally's own line on a white card — she speaks, the system does not
- *   details  title (max 3 lines) and icon rows: date, time, place, group/space, category
+ * One compact composition, styled only through ./sally-design.ts tokens:
+ *   header   gradient band in the category's mood · state chip · the key value (time left,
+ *            start time, amount, "พรุ่งนี้") with ONE line of when (date and time) · Sally standing
+ *            on the header's bottom edge in the pose that matches the mood (transparent artwork)
+ *   body     Sally's own short line (never repeating the header) · category eyebrow · title
+ *            (max 3 lines) · only the details the header does not already show (place, group)
  *   footer   one clear CTA in the mood colour + a quiet brand line
  *
- * Categories (template id → mood): previous-day → evening, morning → morning/today, countdown →
- * upcoming, approaching → approaching, at-time → now, urgent → urgent, bill-due → bill (or
- * neutral when privacy-safe), changed → changed, cancelled → cancelled. Group deliveries add a
- * group chip and group row (FULL policy only); group sending itself stays disabled in code.
+ * Every fact appears once: the countdown and the appointment time live in the header, so Sally
+ * speaks about what to do, not what the header already says.
+ *
+ * Categories (template id → mood → pose): previous-day → evening → calm · morning → morning /
+ * today → portrait · countdown → upcoming → car · approaching → approaching → attentive ·
+ * at-time → now → car · urgent → urgent → alert · bill-due → bill → thoughtful (neutral →
+ * attentive when privacy-safe) · changed → changed → attentive · cancelled → cancelled → calm.
+ * Group deliveries (FULL policy only) show the whole car, a group eyebrow and greet everyone;
+ * group sending itself stays disabled in code.
  *
  * Privacy (docs/EP03-FLEX-MESSAGE-GUIDE.md, unchanged):
  *  - Notes are never included (there is no input field for them).
@@ -27,19 +34,24 @@ import { formatMoneyThai } from './money.js';
 import type { SallyTemplateId } from './notifications.js';
 import {
   SALLY_ART,
-  SALLY_AVATAR_PX,
   SALLY_BRAND,
   SALLY_MOODS,
   SALLY_RADIUS,
   SALLY_SPACE,
   SALLY_TYPE,
+  type SallyArt,
   type SallyIcon,
   type SallyMood,
   type SallyMoodId,
   sallyCta,
   sallyIconPath,
 } from './sally-design.js';
-import { describeTimeUntilThai, formatThaiLocalDate, formatThaiTime } from './time.js';
+import {
+  describeTimeUntilThai,
+  formatThaiLocalDate,
+  formatThaiTime,
+  toLocalDateString,
+} from './time.js';
 
 /** Our own payload cap — far below LINE's 30 KB bubble limit (verified 2026-11-29). */
 export const SALLY_FLEX_MAX_BYTES = 10_000;
@@ -87,24 +99,36 @@ function clampAlt(s: string): string {
   return flat.length <= ALT_TEXT_MAX ? flat : `${flat.slice(0, ALT_TEXT_MAX - 1)}…`;
 }
 
-/** What a category says: chip, the hero's kicker/value/sub line and Sally's sentence. */
+/** What a category says: chip, the header's kicker/value/when line, Sally's line, alt lead. */
 interface Copy {
   mood: SallyMoodId;
   chip: string;
   kicker: string;
   value: string;
-  sub: string;
+  when: string;
   sally: string;
+  /** Lock-screen lead (privacy-safe for PRIVACY_SAFE: no title, category or bill hint). */
+  lead: string;
 }
 
 const until = (i: SallyMessageInput) => describeTimeUntilThai(i.start, i.now);
 const untilValue = (i: SallyMessageInput) => until(i).replace(/^อีก /, '');
 
+/** "ศ. 4 ธ.ค." — the year only when it is not the current year. */
+function compactDate(i: SallyMessageInput): string {
+  const d = formatThaiLocalDate(i.localDate);
+  const sameYear = toLocalDateString(i.now, i.timeZone).slice(0, 4) === i.localDate.slice(0, 4);
+  return sameYear ? d.short.replace(/ \d{4}$/, '') : d.short;
+}
+
+/** "วันนี้" / "พรุ่งนี้" / "อีก 3 วัน" from a calendar day offset (≤ 0). */
+const relDay = (day: number) => (day >= 0 ? 'วันนี้' : day === -1 ? 'พรุ่งนี้' : `อีก ${-day} วัน`);
+
 function copyFor(i: SallyMessageInput, minimal: boolean, timeText: string): Copy {
   const day = i.dayOffset ?? 0;
-  const date = formatThaiLocalDate(i.localDate);
-  const dayMonth = `${date.day} ${date.month}`;
-  const startLine = i.allDay ? `${date.short} · ทั้งวัน` : `เริ่ม ${timeText}`;
+  const d = compactDate(i);
+  const at = i.allDay ? `${d} · ทั้งวัน` : `${d} · ${timeText}`;
+  const startLine = i.allDay ? `${d} · ทั้งวัน` : `เริ่ม ${timeText} · ${d}`;
   switch (i.template) {
     case 'previous-day':
       return {
@@ -112,102 +136,113 @@ function copyFor(i: SallyMessageInput, minimal: boolean, timeText: string): Copy
         chip: 'แจ้งล่วงหน้า',
         kicker: 'นัดของคุณ',
         value: day === -1 ? 'พรุ่งนี้' : `อีก ${-day} วัน`,
-        sub: `${date.short} · ${timeText}`,
-        sally:
-          day === -1
-            ? 'พรุ่งนี้มีนัดนะคะ เตรียมตัวไว้ล่วงหน้าได้เลยค่ะ'
-            : `อีก ${-day} วันจะถึงวันนัดนะคะ Sally เตือนไว้ก่อนค่ะ`,
+        when: at,
+        sally: day === -1 ? 'เตรียมตัวไว้ก่อน พรุ่งนี้จะได้ไม่ต้องรีบนะคะ' : 'บอกไว้ก่อน จะได้วางแผนได้สบายๆ ค่ะ',
+        lead: day === -1 ? 'พรุ่งนี้มีนัด' : `อีก ${-day} วันมีนัด`,
       };
     case 'morning': {
       const morning = Number(formatThaiTime(i.now, i.timeZone).slice(0, 2)) < 12;
       return {
         mood: morning ? 'morning' : 'today',
-        chip: morning ? 'อรุณสวัสดิ์' : 'นัดหมายวันนี้',
-        kicker: 'วันนี้ เวลา',
+        chip: 'นัดวันนี้',
+        kicker: i.allDay ? 'วันนี้' : 'วันนี้ เวลา',
         value: timeText,
-        sub: date.short,
-        sally: morning ? 'สวัสดีตอนเช้าค่ะ วันนี้คุณมีนัดนะคะ' : 'วันนี้คุณมีนัดนะคะ Sally เตือนไว้ให้แล้วค่ะ',
+        when: d,
+        sally: morning ? 'อรุณสวัสดิ์ค่ะ ขอให้วันนี้ราบรื่นนะคะ' : 'ยังมีเวลาเตรียมตัวสบายๆ ค่ะ',
+        lead: 'วันนี้มีนัด',
       };
     }
     case 'countdown':
       return {
         mood: 'upcoming',
-        chip: 'ใกล้ถึงเวลานัด',
+        chip: 'นัดถัดไป',
         kicker: 'อีก',
         value: untilValue(i),
-        sub: startLine,
-        sally: `${until(i)}จะถึงเวลานัดแล้วค่ะ`,
+        when: startLine,
+        sally: 'เผื่อเวลาไว้สักหน่อยนะคะ',
+        lead: until(i),
       };
     case 'approaching':
       return {
         mood: 'approaching',
-        chip: 'อีกไม่นานแล้ว',
+        chip: 'ใกล้ถึงเวลา',
         kicker: 'อีก',
         value: untilValue(i),
-        sub: startLine,
-        sally: `${until(i)}จะถึงเวลานัดแล้วค่ะ เตรียมตัวได้เลยนะคะ`,
+        when: startLine,
+        sally: 'ได้เวลาเตรียมตัวแล้วค่ะ เป็นกำลังใจให้นะคะ',
+        lead: until(i),
       };
     case 'urgent': {
       const now = i.start.getTime() - i.now.getTime() < 60_000;
+      const flagged = !minimal && i.category === 'urgent';
       return {
         mood: 'urgent',
-        chip: !minimal && i.category === 'urgent' ? 'ด่วน' : 'ใกล้ถึงเวลามาก',
+        chip: flagged ? 'ด่วน' : 'ใกล้ถึงเวลามาก',
         kicker: now ? 'เวลานัด' : 'อีก',
         value: now ? 'ถึงเวลาแล้ว' : untilValue(i),
-        sub: startLine,
-        sally: now ? 'ถึงเวลานัดแล้วค่ะ โปรดดำเนินการทันทีนะคะ' : `${until(i)}จะถึงเวลานัดแล้วค่ะ`,
+        when: startLine,
+        sally: now
+          ? 'ขอให้ทุกอย่างราบรื่นนะคะ'
+          : flagged
+            ? 'นัดนี้สำคัญ เตรียมให้พร้อมนะคะ'
+            : 'พร้อมแล้วไปกันเลยค่ะ เอาใจช่วยนะคะ',
+        lead: now ? 'ถึงเวลานัดแล้ว' : until(i),
       };
     }
     case 'at-time':
       return {
         mood: 'now',
-        chip: 'ถึงเวลาแล้ว',
-        kicker: 'เวลานัด',
+        chip: 'ถึงเวลานัด',
+        kicker: 'เริ่มตอนนี้',
         value: timeText,
-        sub: date.short,
-        sally: 'ถึงเวลานัดแล้วค่ะ ขอให้เป็นนัดที่ราบรื่นนะคะ',
+        when: d,
+        sally: 'ขอให้ทุกอย่างราบรื่นนะคะ',
+        lead: 'ถึงเวลานัด',
       };
     case 'bill-due':
       if (minimal || i.kind !== 'BILL')
         return {
           mood: 'neutral',
           chip: 'แจ้งเตือนรายการ',
-          kicker: 'กำหนดวันที่',
-          value: dayMonth,
-          sub: i.allDay ? date.short : `${date.short} · ${timeText}`,
-          sally: 'คุณมีรายการที่ต้องดูแลนะคะ',
+          kicker: 'กำหนด',
+          value: relDay(day),
+          when: i.allDay ? d : at,
+          sally: 'มีรายการที่ต้องดูแลค่ะ',
+          lead: 'แจ้งเตือนรายการ',
         };
       return {
         mood: 'bill',
-        chip: 'ครบกำหนดชำระ',
-        kicker: i.amount ? 'ยอดที่ต้องชำระ (บาท)' : 'ยอดที่ต้องชำระ',
-        // The unit lives in the kicker so the amount stays on one line in the hero.
-        value: i.amount ? formatMoneyThai(i.amount).replace(/\s*บาท$/, '') : 'ไม่ระบุ',
-        sub: `ครบกำหนด ${date.short}`,
-        sally:
-          day <= -2
-            ? `อีก ${-day} วันจะครบกำหนดชำระนะคะ`
-            : day === -1
-              ? 'พรุ่งนี้ครบกำหนดชำระนะคะ'
-              : 'วันนี้ถึงกำหนดชำระแล้วนะคะ',
+        chip: 'บิลที่ต้องชำระ',
+        // The unit lives in the kicker so the amount stays on one line in the header.
+        kicker: i.amount ? 'ยอดชำระ (บาท)' : 'ครบกำหนดชำระ',
+        value: i.amount ? formatMoneyThai(i.amount).replace(/\s*บาท$/, '') : relDay(day),
+        when: i.amount
+          ? `ครบกำหนด${day <= -2 ? 'ใน' : ''}${relDay(day)} · ${i.allDay ? d : at}`
+          : i.allDay
+            ? d
+            : at,
+        sally: 'ชำระแล้วอย่าลืมบันทึกไว้ใน FLOW นะคะ',
+        lead: `ครบกำหนดชำระ${relDay(day)}`,
       };
     case 'changed':
       return {
         mood: 'changed',
-        chip: 'มีการเปลี่ยนแปลง',
+        chip: 'อัปเดตนัดหมาย',
         kicker: 'เวลาใหม่',
         value: timeText,
-        sub: date.short,
-        sally: 'นัดหมายนี้มีการเปลี่ยนเวลา โปรดตรวจสอบอีกครั้งนะคะ',
+        when: d,
+        sally: 'รบกวนตรวจดูเวลาใหม่อีกครั้งนะคะ',
+        lead: 'นัดหมายเปลี่ยนเวลา',
       };
     case 'cancelled':
       return {
         mood: 'cancelled',
-        chip: 'ยกเลิกแล้ว',
+        chip: 'แจ้งยกเลิก',
         kicker: 'นัดหมายนี้',
-        value: 'ยกเลิก',
-        sub: i.allDay ? date.short : `${date.short} · ${timeText}`,
-        sally: 'นัดหมายนี้ถูกยกเลิกแล้วค่ะ',
+        value: 'ยกเลิกแล้ว',
+        when: `เดิม ${at}`,
+        sally: 'หากต้องการนัดใหม่ เพิ่มใน FLOW ได้เลยค่ะ',
+        lead: 'นัดหมายถูกยกเลิก',
       };
   }
 }
@@ -227,10 +262,18 @@ function chip(text: string, bg: string, fg: string): Node {
   });
 }
 
-function hero(c: Copy, m: SallyMood, chips: Node[], art: string | null): Node {
+/**
+ * The header. Sally's pose column has no bottom padding, so she stands on the header's bottom
+ * edge (transparent artwork, no frame); the text column keeps its own bottom padding. With
+ * alignItems flex-end both columns share the bottom line whichever is taller.
+ */
+function hero(c: Copy, m: SallyMood, art: SallyArt | null, base: string | null | undefined): Node {
   const text = box(
     'vertical',
     [
+      box('horizontal', [chip(c.chip, m.chipBg, m.chipFg), { type: 'filler' }], {
+        paddingBottom: '8px',
+      }),
       t(c.kicker, { size: SALLY_TYPE.label, weight: 'bold', color: m.onHeroMuted }),
       // One line on every screen: LINE shrinks the text to fit (adjustMode needs wrap:false).
       t(c.value, {
@@ -240,76 +283,53 @@ function hero(c: Copy, m: SallyMood, chips: Node[], art: string | null): Node {
         wrap: false,
         adjustMode: 'shrink-to-fit',
       }),
-      t(c.sub, { size: SALLY_TYPE.value, color: m.onHero, maxLines: 2 }),
+      t(c.when, { size: SALLY_TYPE.value, weight: 'bold', color: m.onHero, maxLines: 2 }),
     ],
-    { flex: 1, spacing: 'xs', justifyContent: 'center' },
+    { flex: 1, spacing: 'xs', paddingBottom: SALLY_SPACE.heroTextBottom },
   );
   const row: Node[] = [text];
-  if (art)
+  const pose = art ? SALLY_ART[art] : null;
+  const url = pose ? asset(base, pose.path) : null;
+  if (pose && url)
     row.push(
       box(
         'vertical',
-        [{ type: 'image', url: art, size: 'full', aspectRatio: '1:1', aspectMode: 'cover' }],
-        {
-          width: SALLY_AVATAR_PX,
-          height: SALLY_AVATAR_PX,
-          cornerRadius: SALLY_RADIUS.avatar,
-          borderWidth: '3px',
-          borderColor: m.ring,
-          backgroundColor: SALLY_BRAND.ivory,
-          flex: 0,
-        },
+        [{ type: 'image', url, size: 'full', aspectRatio: pose.ratio, aspectMode: 'fit' }],
+        { width: pose.width, flex: 0 },
       ),
     );
-  return box(
-    'vertical',
-    [
-      box(
-        'horizontal',
-        [
-          ...chips,
-          { type: 'filler' },
-          t('FLOW', {
-            size: SALLY_TYPE.fine,
-            weight: 'bold',
-            color: m.onHeroMuted,
-            flex: 0,
-            gravity: 'center',
-          }),
-        ],
-        { spacing: 'sm' },
-      ),
-      box('horizontal', row, { spacing: 'lg', alignItems: 'center' }),
-    ],
-    {
-      background: {
-        type: 'linearGradient',
-        angle: '135deg',
-        startColor: m.heroFrom,
-        endColor: m.heroTo,
-      },
-      paddingAll: SALLY_SPACE.heroPad,
-      spacing: 'lg',
+  return box('horizontal', row, {
+    background: {
+      type: 'linearGradient',
+      angle: '135deg',
+      startColor: m.heroFrom,
+      endColor: m.heroTo,
     },
-  );
+    paddingTop: SALLY_SPACE.heroTop,
+    paddingStart: SALLY_SPACE.heroStart,
+    paddingEnd: SALLY_SPACE.heroEnd,
+    paddingBottom: '0px',
+    spacing: 'sm',
+    alignItems: 'flex-end',
+  });
 }
 
-function infoRow(
+/** A quiet detail line: icon + value (the icon names the field). */
+function metaRow(
   base: string | null | undefined,
   m: SallyMood,
   icon: SallyIcon,
-  label: string,
   value: string,
+  extra: Node = {},
 ): Node {
   const url = asset(base, sallyIconPath(icon, m.icon));
   return box(
     'baseline',
     [
       ...(url ? [{ type: 'icon', url, size: 'sm' }] : []),
-      t(label, { size: SALLY_TYPE.label, color: SALLY_BRAND.muted, flex: 0, wrap: false }),
-      t(value, { size: SALLY_TYPE.value, color: SALLY_BRAND.ink, weight: 'bold', flex: 1 }),
+      t(value, { size: SALLY_TYPE.value, color: SALLY_BRAND.body, flex: 1, ...extra }),
     ],
-    { spacing: 'md' },
+    { spacing: 'sm' },
   );
 }
 
@@ -325,93 +345,57 @@ export function buildSallyMessage(i: SallyMessageInput) {
   const c = copyFor(i, minimal, timeText);
   const m: SallyMood = SALLY_MOODS[c.mood];
   const isBill = i.kind === 'BILL' && !minimal;
-  const group = i.audience === 'group';
+  const group = i.audience === 'group' && !minimal;
   const title = minimal ? 'นัดหมายของคุณ' : i.title.trim();
   const categoryLabel =
     !minimal && i.category in CATEGORIES ? CATEGORIES[i.category as CategoryId].labelTh : null;
   const base = i.assetBaseUrl;
+  // Group messages show the whole car — Sally greeting everyone, professional and friendly.
+  const art: SallyArt = group ? 'car' : m.art;
 
-  const chips = [chip(c.chip, m.chipBg, m.chipFg)];
-  if (group && !minimal) chips.push(chip('แจ้งในกลุ่ม', SALLY_BRAND.white, SALLY_BRAND.forest));
-
-  const speech = box(
-    'vertical',
-    [
-      t(group && !minimal ? 'Sally · ถึงทุกคนในกลุ่ม' : 'Sally', {
-        size: SALLY_TYPE.chip,
-        weight: 'bold',
-        color: m.accent,
-      }),
-      t(c.sally, { size: SALLY_TYPE.speech, color: SALLY_BRAND.ink }),
-    ],
-    {
-      backgroundColor: SALLY_BRAND.white,
-      cornerRadius: SALLY_RADIUS.card,
-      paddingAll: SALLY_SPACE.cardPad,
-      borderWidth: '1px',
-      borderColor: SALLY_BRAND.hairline,
-      spacing: 'xs',
-    },
-  );
-
-  const rows: Node[] = [];
-  rows.push(
-    infoRow(base, m, 'calendar', isBill ? 'ครบกำหนด' : 'วันที่', date.short),
-    infoRow(base, m, 'clock', 'เวลา', timeText),
-  );
-  if (!minimal && i.location?.trim())
-    rows.push(infoRow(base, m, 'pin', 'สถานที่', i.location.trim()));
-  if (!minimal && i.workspaceLabel)
-    rows.push(infoRow(base, m, 'people', group ? 'กลุ่ม' : 'พื้นที่', i.workspaceLabel));
-
+  const sally = `${group ? 'ทุกท่านคะ ' : ''}${c.sally}`;
   const content: Node[] = [
-    speech,
-    t(title, {
-      size: SALLY_TYPE.title,
-      weight: 'bold',
-      color: SALLY_BRAND.ink,
-      maxLines: 3,
-    }),
+    {
+      type: 'text',
+      text: `Sally  ${sally}`,
+      wrap: true,
+      size: SALLY_TYPE.speech,
+      contents: [
+        { type: 'span', text: 'Sally  ', weight: 'bold', color: m.accent },
+        { type: 'span', text: sally, color: SALLY_BRAND.body },
+      ],
+    },
   ];
-  if (categoryLabel)
-    content.push(
-      box(
-        'horizontal',
-        [
-          box(
-            'vertical',
-            [t(categoryLabel, { size: SALLY_TYPE.chip, weight: 'bold', color: m.accent })],
-            {
-              backgroundColor: m.tint,
-              cornerRadius: SALLY_RADIUS.chip,
-              paddingStart: SALLY_SPACE.chipPadX,
-              paddingEnd: SALLY_SPACE.chipPadX,
-              paddingTop: SALLY_SPACE.chipPadY,
-              paddingBottom: SALLY_SPACE.chipPadY,
-              flex: 0,
-            },
-          ),
-          { type: 'filler' },
-        ],
-        {},
-      ),
-    );
+  const eyebrow = [group ? 'แจ้งในกลุ่ม' : null, categoryLabel].filter(Boolean).join(' · ');
+  content.push(
+    box(
+      'vertical',
+      [
+        ...(eyebrow
+          ? [t(eyebrow, { size: SALLY_TYPE.chip, weight: 'bold', color: m.accent })]
+          : []),
+        t(title, { size: SALLY_TYPE.title, weight: 'bold', color: SALLY_BRAND.ink, maxLines: 3 }),
+      ],
+      { spacing: 'xs', margin: 'md' },
+    ),
+  );
+  const rows: Node[] = [];
   if (i.template === 'changed' && i.previous && !minimal)
-    content.push(
-      box(
-        'vertical',
-        [
-          t(
-            `เดิม ${formatThaiLocalDate(i.previous.localDate).short} · ${
-              i.previous.allDay ? 'ทั้งวัน' : formatThaiTime(i.previous.start, i.timeZone)
-            }`,
-            { size: SALLY_TYPE.label, color: SALLY_BRAND.muted, decoration: 'line-through' },
-          ),
-        ],
-        { backgroundColor: m.tint, cornerRadius: SALLY_RADIUS.tile, paddingAll: '10px' },
+    rows.push(
+      metaRow(
+        base,
+        m,
+        'clock',
+        `เดิม ${formatThaiLocalDate(i.previous.localDate).short.replace(/ \d{4}$/, '')} · ${
+          i.previous.allDay ? 'ทั้งวัน' : formatThaiTime(i.previous.start, i.timeZone)
+        }`,
+        { color: SALLY_BRAND.muted, decoration: 'line-through' },
       ),
     );
-  content.push(box('vertical', rows, { spacing: 'sm' }));
+  if (!minimal && i.location?.trim()) rows.push(metaRow(base, m, 'pin', i.location.trim()));
+  if (!minimal && i.workspaceLabel)
+    rows.push(metaRow(base, m, 'people', group ? `กลุ่ม ${i.workspaceLabel}` : i.workspaceLabel));
+  if (rows.length) content.push(box('vertical', rows, { spacing: 'xs', margin: 'sm' }));
   if (minimal) {
     const lock = asset(base, sallyIconPath('lock', 'emerald'));
     content.push(
@@ -426,9 +410,10 @@ export function buildSallyMessage(i: SallyMessageInput) {
         ],
         {
           spacing: 'sm',
+          margin: 'sm',
           backgroundColor: m.tint,
           cornerRadius: SALLY_RADIUS.tile,
-          paddingAll: '10px',
+          paddingAll: '8px',
         },
       ),
     );
@@ -449,12 +434,19 @@ export function buildSallyMessage(i: SallyMessageInput) {
         align: 'center',
       }),
     ],
-    { spacing: 'sm', paddingAll: '14px', backgroundColor: SALLY_BRAND.ivory },
+    {
+      spacing: 'sm',
+      paddingTop: SALLY_SPACE.footerY,
+      paddingBottom: SALLY_SPACE.footerY,
+      paddingStart: SALLY_SPACE.footerX,
+      paddingEnd: SALLY_SPACE.footerX,
+      backgroundColor: SALLY_BRAND.ivory,
+    },
   );
 
   const alt = minimal
-    ? `[FLOW] ${c.chip} ${date.short} ${i.allDay ? '' : timeText}`
-    : `[FLOW] ${c.sally} ${title} · ${
+    ? `[FLOW] ${c.lead} · ${date.short}${i.allDay ? '' : ` ${timeText}`}`
+    : `[FLOW] ${c.lead} · ${title} · ${
         isBill
           ? `ครบกำหนด ${date.short}${i.amount ? ` · ${formatMoneyThai(i.amount)}` : ''}`
           : `${date.short} ${timeText}`
@@ -469,10 +461,13 @@ export function buildSallyMessage(i: SallyMessageInput) {
       body: box(
         'vertical',
         [
-          hero(c, m, chips, asset(base, SALLY_ART[m.art])),
+          hero(c, m, art, base),
           box('vertical', content, {
             spacing: SALLY_SPACE.gap,
-            paddingAll: SALLY_SPACE.bodyPad,
+            paddingTop: SALLY_SPACE.bodyTop,
+            paddingBottom: SALLY_SPACE.bodyBottom,
+            paddingStart: SALLY_SPACE.bodyX,
+            paddingEnd: SALLY_SPACE.bodyX,
             backgroundColor: SALLY_BRAND.ivory,
           }),
         ],
@@ -494,6 +489,7 @@ export function buildSallyMessage(i: SallyMessageInput) {
 export type SallyFlexMessage = ReturnType<typeof buildSallyMessage>;
 
 const ALLOWED_NODES = new Set(['text', 'box', 'button', 'separator', 'image', 'filler', 'icon']);
+const MARGINS = new Set(['none', 'xs', 'sm', 'md', 'lg', 'xl', 'xxl']);
 const HEX = /^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$/;
 const COLOR_KEYS = ['color', 'backgroundColor', 'borderColor', 'separatorColor'];
 
@@ -530,6 +526,22 @@ export function validateSallyMessage(msg: unknown): string[] {
         issues.push(`${path}: ${k} must be a hex colour`);
     if (node.type === 'text' && (typeof node.text !== 'string' || !node.text.trim()))
       issues.push(`${path}: empty text`);
+    if (node.margin !== undefined && !MARGINS.has(node.margin as string))
+      issues.push(`${path}: margin must be a LINE keyword`);
+    // Spans: only inside a text, each non-empty with a hex colour (checked like any node).
+    if (node.type === 'text' && node.contents !== undefined) {
+      if (!Array.isArray(node.contents) || node.contents.length === 0)
+        issues.push(`${path}: empty span list`);
+      else
+        node.contents.forEach((sp, k) => {
+          const span = sp as Record<string, unknown>;
+          if (span?.type !== 'span') issues.push(`${path}.${k}: only spans inside a text`);
+          if (typeof span?.text !== 'string' || !span.text.trim())
+            issues.push(`${path}.${k}: empty span`);
+          if (span?.color !== undefined && !HEX.test(String(span.color)))
+            issues.push(`${path}.${k}: color must be a hex colour`);
+        });
+    }
     if (
       node.adjustMode !== undefined &&
       (node.adjustMode !== 'shrink-to-fit' || node.wrap !== false)

@@ -40,30 +40,52 @@ export const SALLY_TYPE = {
 
 /** Spacing and radii (px strings, as Flex expects). */
 export const SALLY_SPACE = {
-  heroPad: '20px',
-  bodyPad: '18px',
-  cardPad: '12px',
+  /** Header: top/start padding; the pose column runs to the header's bottom edge. */
+  heroTop: '14px',
+  heroStart: '18px',
+  heroEnd: '10px',
+  heroTextBottom: '16px',
+  bodyX: '18px',
+  bodyTop: '14px',
+  bodyBottom: '12px',
+  footerX: '16px',
+  footerY: '10px',
   chipPadX: '10px',
-  chipPadY: '4px',
-  gap: 'md',
-  tight: 'sm',
+  chipPadY: '3px',
+  gap: 'sm',
 } as const;
 
 export const SALLY_RADIUS = {
   chip: '20px',
-  card: '14px',
-  tile: '12px',
-  avatar: '46px',
+  tile: '10px',
 } as const;
 
-export const SALLY_AVATAR_PX = '92px';
-
-/** Mascot framings of the approved Sally artwork (scripts/sally-assets.mjs), 360 × 360 PNG. */
+/**
+ * Sally poses (scripts/sally-assets.mjs), transparent PNG, so Sally stands on the header instead
+ * of sitting in an identical circle in every message. Only approved artwork: the owner-approved
+ * reference (background removed) and the EP00 expression vectors (status badge left out).
+ * Every pose stands on the bottom edge of the header; `width` is its display width in the bubble.
+ */
+export interface SallyPose {
+  path: string;
+  /** Image aspect ratio (width:height) of the PNG. */
+  ratio: string;
+  width: string;
+}
 export const SALLY_ART = {
-  face: '/line/sally/sally-face.png',
-  drive: '/line/sally/sally-drive.png',
-  clock: '/line/sally/sally-clock.png',
-} as const;
+  /** Reference head, clock halo and bow, cut at the header edge: Sally peeks up, smiling. */
+  portrait: { path: '/line/sally/sally-portrait.png', ratio: '6:5', width: '112px' },
+  /** Reference, the whole car: on the way. */
+  car: { path: '/line/sally/sally-car.png', ratio: '1:1', width: '104px' },
+  /** Expression "empty": eyes closed, gentle smile — calm, reassuring, empathetic. */
+  calm: { path: '/line/sally/sally-calm.png', ratio: '1:1', width: '96px' },
+  /** Expression "default": open eyes, soft smile — attentive and friendly. */
+  attentive: { path: '/line/sally/sally-attentive.png', ratio: '1:1', width: '96px' },
+  /** Expression "reminder": raised brows, small "o" — focused, never frightened. */
+  alert: { path: '/line/sally/sally-alert.png', ratio: '1:1', width: '96px' },
+  /** Expression "thoughtful": considered half smile — organised and helpful. */
+  thoughtful: { path: '/line/sally/sally-thoughtful.png', ratio: '1:1', width: '96px' },
+} as const satisfies Record<string, SallyPose>;
 export type SallyArt = keyof typeof SALLY_ART;
 
 /** Line icons, 96 × 96 PNG with transparency, one file per tone. */
@@ -94,6 +116,7 @@ export interface SallyMood {
   tint: string;
   cta: string;
   icon: SallyIconTone;
+  /** Sally's pose for this mood (see SALLY_ART). */
   art: SallyArt;
 }
 
@@ -110,7 +133,7 @@ export const SALLY_MOODS = {
     tint: '#E7F8EF',
     cta: '#16836B',
     icon: 'emerald',
-    art: 'face',
+    art: 'calm',
   },
   morning: {
     heroFrom: '#FFF7E6',
@@ -124,7 +147,7 @@ export const SALLY_MOODS = {
     tint: '#FBF1DC',
     cta: '#16836B',
     icon: 'gold',
-    art: 'face',
+    art: 'portrait',
   },
   today: {
     heroFrom: '#F8F7F2',
@@ -138,7 +161,7 @@ export const SALLY_MOODS = {
     tint: '#E7F8EF',
     cta: '#16836B',
     icon: 'emerald',
-    art: 'face',
+    art: 'portrait',
   },
   upcoming: {
     heroFrom: '#16836B',
@@ -152,7 +175,7 @@ export const SALLY_MOODS = {
     tint: '#E7F8EF',
     cta: '#16836B',
     icon: 'emerald',
-    art: 'drive',
+    art: 'car',
   },
   approaching: {
     heroFrom: '#0B211C',
@@ -166,7 +189,7 @@ export const SALLY_MOODS = {
     tint: '#FDF3DD',
     cta: '#0E5E4C',
     icon: 'emerald',
-    art: 'clock',
+    art: 'attentive',
   },
   now: {
     heroFrom: '#16836B',
@@ -180,7 +203,7 @@ export const SALLY_MOODS = {
     tint: '#E7F8EF',
     cta: '#0B211C',
     icon: 'emerald',
-    art: 'clock',
+    art: 'car',
   },
   urgent: {
     heroFrom: '#B5341F',
@@ -194,7 +217,7 @@ export const SALLY_MOODS = {
     tint: '#FDECE8',
     cta: '#B5341F',
     icon: 'coral',
-    art: 'clock',
+    art: 'alert',
   },
   bill: {
     heroFrom: '#0B211C',
@@ -208,7 +231,7 @@ export const SALLY_MOODS = {
     tint: '#FBF1DC',
     cta: '#0B211C',
     icon: 'gold',
-    art: 'face',
+    art: 'thoughtful',
   },
   changed: {
     heroFrom: '#1F3A4F',
@@ -222,7 +245,7 @@ export const SALLY_MOODS = {
     tint: '#E6F2F7',
     cta: '#16836B',
     icon: 'emerald',
-    art: 'face',
+    art: 'attentive',
   },
   cancelled: {
     heroFrom: '#4A524E',
@@ -236,7 +259,7 @@ export const SALLY_MOODS = {
     tint: '#EEF0EF',
     cta: '#5B6560',
     icon: 'emerald',
-    art: 'face',
+    art: 'calm',
   },
   neutral: {
     heroFrom: '#0B211C',
@@ -250,7 +273,7 @@ export const SALLY_MOODS = {
     tint: '#E7F8EF',
     cta: '#16836B',
     icon: 'emerald',
-    art: 'face',
+    art: 'attentive',
   },
 } as const satisfies Record<string, SallyMood>;
 export type SallyMoodId = keyof typeof SALLY_MOODS;
@@ -259,7 +282,7 @@ export type SallyMoodId = keyof typeof SALLY_MOODS;
 export const sallyCta = (color: string, label: string, uri: string) => ({
   type: 'button',
   style: 'primary',
-  height: 'md',
+  height: 'sm',
   color,
   action: { type: 'uri', label: label.slice(0, 40), uri },
 });

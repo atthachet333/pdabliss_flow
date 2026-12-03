@@ -238,7 +238,7 @@ describe('Sally Flex family (RD07)', () => {
   });
 
   it('uses calculated countdown text and bill wording', () => {
-    assert.ok(JSON.stringify(buildSallyMessage(base)).includes('อีก 1 ชั่วโมงจะถึงเวลานัดแล้วค่ะ'));
+    assert.ok(buildSallyMessage(base).altText.includes('อีก 1 ชั่วโมง'));
     const late = buildSallyMessage({ ...base, now: new Date('2026-11-30T02:03:00Z') });
     assert.ok(JSON.stringify(late).includes('อีก 57 นาที'), 'countdown from the real send time');
     const bill = JSON.stringify(
@@ -251,9 +251,7 @@ describe('Sally Flex family (RD07)', () => {
       }),
     );
     assert.ok(
-      bill.includes('วันนี้ถึงกำหนดชำระแล้วนะคะ') &&
-        bill.includes('1,250.50 บาท') &&
-        !bill.includes('นัด '),
+      bill.includes('ครบกำหนดชำระวันนี้') && bill.includes('1,250.50 บาท') && !bill.includes('นัด '),
     );
   });
 

@@ -1,9 +1,9 @@
 /**
  * Renders a LINE Flex Message bubble (the exact JSON FLOW sends) as HTML for previews.
- * Supported nodes: box (vertical, horizontal, baseline), text, button, image, icon, separator,
- * filler — the subset validateSallyMessage allows — with the properties the Sally templates use:
- * linearGradient backgrounds, corner radius, borders, per-side padding, alignment, maxLines and
- * block background styles. Buttons are inert.
+ * Supported nodes: box (vertical, horizontal, baseline), text (with spans), button, image, icon,
+ * separator, filler — the subset validateSallyMessage allows — with the properties the Sally
+ * templates use: linearGradient backgrounds, corner radius, borders, per-side padding, margin,
+ * alignment, maxLines, image aspect ratio and block background styles. Buttons are inert.
  *
  * This is a SIMULATION. LINE draws Flex with the device font (not IBM Plex Sans Thai) and its
  * own metrics, so line breaks and spacing can differ slightly on a phone; layout, colours,
@@ -61,6 +61,13 @@ const GAP: Record<string, string> = {
   lg: '12px',
   xl: '16px',
 };
+const MARGIN: Record<string, string> = { ...GAP, xxl: '20px' };
+/** LINE `margin`: space before the component along the parent's direction. */
+function marginStyle(n: Node, parentLayout: string): CSSProperties {
+  const m = typeof n.margin === 'string' ? MARGIN[n.margin] : undefined;
+  if (!m) return {};
+  return parentLayout === 'vertical' ? { marginTop: m } : { marginLeft: m };
+}
 const ICON: Record<string, string> = {
   xxs: '11px',
   xs: '13px',
@@ -114,12 +121,27 @@ function render(n: Node, key: string, parentLayout: string): ReactNode {
           }
         : {}),
       ...flexStyle(n, parentLayout),
+      ...marginStyle(n, parentLayout),
     };
     if (n.adjustMode === 'shrink-to-fit')
       return <ShrinkText key={key} style={defined(style)} text={String(n.text)} />;
+    const spans = Array.isArray(n.contents) ? (n.contents as Node[]) : null;
     return (
       <p key={key} className="sfx-text" style={defined(style)}>
-        {String(n.text)}
+        {spans
+          ? spans.map((sp, i) => (
+              <span
+                key={i}
+                style={defined({
+                  color: str(sp.color),
+                  fontWeight: sp.weight === 'bold' ? 700 : undefined,
+                  whiteSpace: 'pre-wrap',
+                })}
+              >
+                {String(sp.text)}
+              </span>
+            ))
+          : String(n.text)}
       </p>
     );
   }
@@ -145,7 +167,8 @@ function render(n: Node, key: string, parentLayout: string): ReactNode {
         alt=""
         style={{
           width: n.size === 'full' ? '100%' : '36px',
-          height: n.size === 'full' ? '100%' : '36px',
+          height: n.aspectRatio ? 'auto' : n.size === 'full' ? '100%' : '36px',
+          aspectRatio: str(n.aspectRatio)?.replace(':', ' / '),
           objectFit: n.aspectMode === 'cover' ? 'cover' : 'contain',
           display: 'block',
           ...flexStyle(n, parentLayout),
@@ -198,6 +221,7 @@ function render(n: Node, key: string, parentLayout: string): ReactNode {
         ALIGN[String(n.alignItems ?? '')] ??
         (layout === 'baseline' ? 'baseline' : layout === 'horizontal' ? 'stretch' : undefined),
       ...flexStyle(n, parentLayout),
+      ...marginStyle(n, parentLayout),
       minWidth: 0,
       boxSizing: 'border-box',
     };

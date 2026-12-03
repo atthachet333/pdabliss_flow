@@ -110,9 +110,44 @@ describe('EP05 premium Flex payloads', () => {
   it('the canary appointment now says how long is left, from the real send time', () => {
     const m = buildSallyMessage(base);
     assert.deepEqual(validateSallyMessage(m), []);
-    assert.ok(json(m).includes('อีก 10 นาทีจะถึงเวลานัดแล้วค่ะ'));
     assert.ok(json(m).includes('"text":"10 นาที"'));
+    assert.ok(m.altText.startsWith('[FLOW] อีก 10 นาที · ทดสอบระบบแจ้งเตือน Sally'));
     assert.ok(!json(m).includes('นัดหมายวันนี้'));
+  });
+
+  it('refinement: the countdown and the start time each appear once in the bubble', () => {
+    const body = json(buildSallyMessage(base).contents);
+    const count = (s: string) => body.split(s).length - 1;
+    assert.equal(count('10 นาที'), 1, 'countdown only in the header');
+    assert.equal(count('18:40'), 1, 'start time only in the header');
+    assert.match(body, /"text":"เริ่ม 18:40 น\. · [^"]+ 3 ธ\.ค\."/, 'one compact "when" line');
+    assert.ok(!body.includes('2569'), 'no year for this year’s appointments');
+  });
+
+  it('refinement: a private appointment shows its own category and no workspace', () => {
+    const m = buildSallyMessage({ ...base, category: 'personal', workspaceLabel: null });
+    const s = json(m);
+    assert.ok(s.includes('"text":"ส่วนตัว"'), 'personal category eyebrow');
+    assert.ok(!s.includes('งานบริษัท') && !s.includes('icon-people'), 'no company or group');
+    assert.deepEqual(validateSallyMessage(m), []);
+  });
+
+  it('refinement: each mood has an intentional pose; groups show the whole car', () => {
+    const poses = new Set(Object.values(SALLY_MOODS).map((m) => m.art));
+    assert.ok(poses.size >= 6, `poses ${[...poses].join(', ')}`);
+    assert.equal(SALLY_MOODS.urgent.art, 'alert');
+    assert.equal(SALLY_MOODS.evening.art, 'calm');
+    assert.equal(SALLY_MOODS.morning.art, 'portrait');
+    assert.equal(SALLY_MOODS.bill.art, 'thoughtful');
+    const img = (m: ReturnType<typeof buildSallyMessage>) =>
+      (json(m).match(/sally-[a-z]+\.png/) ?? [])[0];
+    assert.equal(img(buildSallyMessage(base)), 'sally-attentive.png');
+    assert.equal(img(buildSallyMessage({ ...base, audience: 'group' })), 'sally-car.png');
+    assert.equal(
+      img(buildSallyMessage({ ...base, audience: 'group', policy: 'PRIVACY_SAFE' })),
+      'sally-attentive.png',
+      'privacy-safe group messages look like any private message',
+    );
   });
 
   it('every template, policy and audience is valid, within size, and uses only approved https assets', () => {
@@ -212,6 +247,27 @@ describe('EP05 premium Flex payloads', () => {
         contents: [{ type: 'text', text: 'x', color: 'red' }],
       }).some((i) => i.includes('hex')),
     );
+    assert.ok(
+      bad({
+        type: 'box',
+        layout: 'vertical',
+        contents: [{ type: 'text', text: 'x', contents: [{ type: 'text', text: 'y' }] }],
+      }).some((i) => i.includes('only spans')),
+    );
+    assert.ok(
+      bad({
+        type: 'box',
+        layout: 'vertical',
+        contents: [{ type: 'text', text: 'x', contents: [{ type: 'span', text: ' ' }] }],
+      }).some((i) => i.includes('empty span')),
+    );
+    assert.ok(
+      bad({
+        type: 'box',
+        layout: 'vertical',
+        contents: [{ type: 'text', text: 'x', margin: '12px' }],
+      }).some((i) => i.includes('margin')),
+    );
   });
 });
 
@@ -222,10 +278,14 @@ describe('EP05 Sally assets exist and fit LINE limits', () => {
     assert.equal(b.subarray(1, 4).toString(), 'PNG', p);
     return { w: b.readUInt32BE(16), h: b.readUInt32BE(20), bytes: b.length };
   };
-  it('every mascot framing and every icon tone used by a mood is a small https-servable PNG', () => {
-    for (const p of Object.values(SALLY_ART)) {
-      const i = png(p);
-      assert.ok(i.w === 360 && i.h === 360 && i.bytes < 300_000, p);
+  it('every Sally pose and every icon tone used by a mood is a small https-servable PNG', () => {
+    for (const pose of Object.values(SALLY_ART)) {
+      const i = png(pose.path);
+      const [rw, rh] = pose.ratio.split(':').map(Number);
+      assert.ok(i.w === 360 && Math.abs(i.h - (360 * rh!) / rw!) < 1, pose.path);
+      assert.ok(i.bytes < 300_000, pose.path);
+      // Colour type 6 (RGBA): the pose is transparent, so it stands on any header colour.
+      assert.equal(readFileSync(join(pub, pose.path))[25], 6, `${pose.path} has alpha`);
     }
     const tones = new Set(Object.values(SALLY_MOODS).map((m) => m.icon));
     for (const icon of SALLY_ICONS)

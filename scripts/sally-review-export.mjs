@@ -5,6 +5,9 @@
  *   node scripts/sally-review-export.mjs capture <exportDir>     (needs the showcase build:
  *                                                                npm run build:showcase -w @flow/web)
  *   node scripts/sally-review-export.mjs verify  <extractedReviewDir> <screenshot.png>
+ *   node scripts/sally-review-export.mjs refine  <exportDir>     (EP05 final refinement set:
+ *        refined Flex, premium v1 → refined comparisons with measured heights, Rich Menu
+ *        v2–v5 full size, side by side, mobile simulation and tap-area verification)
  *
  * Drives headless Chrome through the DevTools protocol (loopback only) so every Flex card is an
  * exact element crop at 2× pixel density. The dev-only /dev/sally-gallery is served from
@@ -12,12 +15,21 @@
  * selectReminderTemplate → buildSallyMessage → validateSallyMessage output with synthetic data.
  * No network request leaves the machine; LINE is never contacted.
  */
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { extname, join, resolve, sep } from 'node:path';
+import { extname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -327,7 +339,247 @@ async function verify(dir, shot) {
   }
 }
 
+// ───────────────────────── EP05 final refinement
+
+const MENUS = [
+  ['v2', 'Emerald Luxury', 'EP05 premium candidate, unchanged'],
+  ['v3', 'Ivory & Emerald', 'light ivory, white cards with depth, emerald badges'],
+  ['v4', 'Sally Signature', 'soft mint and pastels, Sally peeking from the New tile'],
+  ['v5', 'Premium Hybrid', 'forest frame, ivory tiles, one luxurious dark hero'],
+];
+const slug = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+/** Bubble heights (px at the given width) of premium v1 and refined, per scenario. */
+async function heights(page, gallery, width) {
+  const ids = SCENARIOS.map(([id]) => id).join(',');
+  await open(
+    page,
+    `${gallery}?set=compare&base=premium&ids=${ids}&w=${width}`,
+    2 * width + 200,
+    1400,
+  );
+  const r = await page.send('Runtime.evaluate', {
+    returnByValue: true,
+    expression: `(() => { const out = {}; for (const s of document.querySelectorAll('main section[data-id]')) {
+      (out[s.dataset.id] ??= []).push(Math.round(s.querySelector('.sfx-bubble').getBoundingClientRect().height)); } return out; })()`,
+  });
+  return r.result.value;
+}
+
+async function refine(out) {
+  const showcase = join(root, 'apps/web/dist-showcase');
+  if (!existsSync(join(showcase, 'index.html'))) throw new Error('showcase build missing');
+  const spec = JSON.parse(readFileSync(join(root, 'assets/rich-menu/rich-menu.spec.json'), 'utf8'));
+  for (const d of ['flex', 'rich-menu', 'rich-menu/mobile', 'rich-menu/tap-areas'])
+    mkdirSync(join(out, d), { recursive: true });
+  const { url, server } = await serve(showcase);
+  const { page, close } = await launch();
+  const tmp = join(tmpdir(), `flow-refine-pages-${process.pid}`);
+  mkdirSync(tmp, { recursive: true });
+  const log = [];
+  const facts = {};
+  try {
+    const gallery = `${url}/dev/sally-gallery`;
+    // 1. Every scenario, refined: one card each (label, template/size/validity, bubble, alt).
+    let n = 0;
+    for (const [id] of SCENARIOS) {
+      const st = await open(page, `${gallery}?only=${id}`, 420, 1400);
+      if (st.broken.length) throw new Error(`${id}: broken images ${st.broken.join(', ')}`);
+      const file = join(out, 'flex', `${String(++n).padStart(2, '0')}-${id}.png`);
+      await shoot(page, await rectOf(page, 'main section'), 2, file);
+      log.push(file);
+    }
+    // 2. Contact sheets: light chat, dark chat, small phone (260 px bubble).
+    for (const [name, q, w] of [
+      ['contact-sheet-20-refined-light.png', '', 1700],
+      ['contact-sheet-20-refined-dark.png', '?theme=dark', 1700],
+      ['contact-sheet-20-refined-small-phone.png', '?w=260', 1500],
+    ]) {
+      await open(page, `${gallery}${q}`, w, 1200);
+      log.push(join(out, name));
+      await shoot(page, await spanOf(page, 'main', 'main > div'), 1.5, log.at(-1), 0);
+    }
+    // 3. Premium v1 (candidate 4f21ae9) → refined: the production test as a private
+    //    appointment, and six key moods.
+    await open(page, `${gallery}?set=compare&base=premium&ids=canary`, 900, 1400);
+    log.push(join(out, 'before-after-production-test-private.png'));
+    await shoot(page, await spanOf(page, 'main', 'main > div'), 2, log.at(-1), 0);
+    await open(page, `${gallery}?set=compare&base=premium`, 900, 1400);
+    log.push(join(out, 'before-after-premium-v1-vs-refined.png'));
+    await shoot(page, await spanOf(page, 'main', 'main > div'), 1.5, log.at(-1), 0);
+    facts.heights300 = await heights(page, gallery, 300);
+    facts.heights260 = await heights(page, gallery, 260);
+
+    // 4. Rich Menu candidates: full size PNG (from the LINE JPEG), tap areas, mobile.
+    const jpg = (v) => join(root, 'assets', 'rich-menu', `rich-menu-${v}.jpg`);
+    const fileUrl = (f) => pathToFileURL(f).href;
+    const html = (name, body, css = '') => {
+      const f = join(tmp, `${name}.html`);
+      writeFileSync(
+        f,
+        `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}${css}</style></head><body>${body}</body></html>`,
+      );
+      return fileUrl(f);
+    };
+    facts.menus = [];
+    for (const [v, name, note] of MENUS) {
+      const src = jpg(v);
+      const buf = readFileSync(src);
+      const base = `rich-menu-${v}-${slug(name)}`;
+      // Full size.
+      await open(
+        page,
+        html(
+          `${v}-full`,
+          `<img src="${fileUrl(src)}" width="2500" height="1686" style="display:block">`,
+        ),
+        2500,
+        1686,
+      );
+      log.push(join(out, 'rich-menu', `${base}.png`));
+      await shoot(page, { x: 0, y: 0, width: 2500, height: 1686 }, 1, log.at(-1), 0);
+      // Tap areas, drawn here from the spec (independent of the artwork renderer).
+      const areas = spec.areas
+        .map(
+          (
+            a,
+          ) => `<div style="position:absolute;left:${a.bounds.x}px;top:${a.bounds.y}px;width:${a.bounds.width}px;height:${a.bounds.height}px;
+  border:6px dashed #E5484D;box-sizing:border-box"><span style="position:absolute;left:14px;top:12px;background:#E5484D;color:#fff;
+  font:700 44px 'Segoe UI',sans-serif;padding:6px 16px;border-radius:12px">${a.key} · ${a.label} → ${a.action.uri.replace(/^.*QPWPdFGL/, '')}</span></div>`,
+        )
+        .join('');
+      await open(
+        page,
+        html(
+          `${v}-areas`,
+          `<div style="position:relative;width:2500px;height:1686px"><img src="${fileUrl(src)}" width="2500" height="1686" style="display:block">${areas}</div>`,
+        ),
+        2500,
+        1686,
+      );
+      log.push(join(out, 'rich-menu', 'tap-areas', `${base}-tap-areas.png`));
+      await shoot(page, { x: 0, y: 0, width: 2500, height: 1686 }, 1, log.at(-1), 0);
+      // Mobile: a 390 pt wide phone (2× pixels) with the chat bar and the menu open.
+      await open(
+        page,
+        html(
+          `${v}-mobile`,
+          `<div class="ph"><div class="top"><b>Sally</b><span>PDA BLISS FLOW</span></div>
+<div class="chat"><div class="day">วันนี้</div>
+<div class="msg"><div class="av"></div><p>สวัสดีค่ะ แตะเมนูด้านล่างเพื่อเปิด FLOW ได้เลยนะคะ</p></div></div>
+<div class="bar"><span>⌨</span><b>${spec.chatBarText} ▾</b></div>
+<img class="menu" src="${fileUrl(src)}" alt=""></div>`,
+          `body{background:#E9EEF2;font-family:'Leelawadee UI','Segoe UI',sans-serif}
+.ph{width:390px;height:844px;margin:24px;border-radius:44px;overflow:hidden;background:#8FA9C4;display:flex;flex-direction:column;
+  box-shadow:0 0 0 10px #101418,0 30px 60px rgba(0,0,0,.35)}
+.top{box-sizing:border-box;height:92px;padding:50px 18px 0;background:#F7F7F7;display:flex;gap:10px;align-items:baseline;border-bottom:1px solid #ddd}
+.top b{font-size:17px}.top span{font-size:12px;color:#6b7280}
+.chat{flex:1;padding:14px 12px}.day{margin:0 auto 12px;width:max-content;background:rgba(0,0,0,.18);color:#fff;font-size:11px;padding:2px 10px;border-radius:10px}
+.msg{display:flex;gap:8px;align-items:flex-start}.av{width:36px;height:36px;border-radius:50%;flex:none;
+  background:#F8F7F2 url(${fileUrl(join(root, 'apps/web/public/line/sally/sally-face.png'))}) center/cover}
+.msg p{margin:0;background:#fff;border-radius:16px;padding:9px 12px;font-size:14px;max-width:250px}
+.bar{height:44px;background:#fff;border-top:1px solid #ddd;display:flex;align-items:center;gap:12px;padding:0 14px;font-size:14px}
+.bar b{flex:1;text-align:center}
+.menu{width:390px;height:263px;display:block}`,
+        ),
+        438,
+        892,
+      );
+      log.push(join(out, 'rich-menu', 'mobile', `${base}-mobile.png`));
+      await shoot(page, { x: 0, y: 0, width: 438, height: 892 }, 2, log.at(-1), 0);
+      // LINE limits, checked by the project's own validator (offline, no LINE request).
+      const v8 = JSON.parse(
+        execFileSync(
+          process.execPath,
+          [
+            join(root, 'node_modules/tsx/dist/cli.mjs'),
+            join(root, 'apps/api/src/cli/rich-menu.ts'),
+            'validate',
+            '--image',
+            src,
+          ],
+          { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+        ),
+      );
+      facts.menus.push({
+        v,
+        name,
+        note,
+        file: relative(root, src).replaceAll('\\', '/'),
+        bytes: buf.length,
+        sha256: createHash('sha256').update(buf).digest('hex'),
+        format: buf[0] === 0xff && buf[1] === 0xd8 ? 'JPEG' : 'other',
+        specHash: v8.specHash,
+        specIssues: v8.specIssues,
+        imageIssues: v8.imageIssues,
+      });
+    }
+    // 5. All four candidates side by side (2 × 2).
+    const cells = MENUS.map(
+      ([v, name, note], k) =>
+        `<figure><img src="${fileUrl(jpg(v))}"><figcaption>${v.toUpperCase()} · ${name}<small>${note} · ${Math.round(facts.menus[k].bytes / 1024)} KB JPEG</small></figcaption></figure>`,
+    ).join('');
+    await open(
+      page,
+      html(
+        'all-four',
+        `<h1>Sally Rich Menu · four candidates</h1><p>Same six buttons, tap areas and LIFF routes (spec hash ${facts.menus[0].specHash}) · none uploaded or activated · EP05 owner review</p><div class="w">${cells}</div>`,
+        `body{background:#0B211C;color:#F8F7F2;font:600 30px "Leelawadee UI","Segoe UI",sans-serif;width:2600px}
+.w{display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:40px 48px 56px}
+h1{margin:48px 48px 0;font-size:42px}p{margin:8px 48px 0;color:#A5EFCB;font-size:24px;font-weight:400}
+figure{margin:0}img{width:100%;display:block;border-radius:18px}figcaption{margin-top:14px}
+small{display:block;font-weight:400;font-size:22px;color:#B9D8CB;margin-top:4px}`,
+      ),
+      2600,
+      1400,
+    );
+    log.push(join(out, 'rich-menu', 'rich-menu-all-four-side-by-side.png'));
+    await shoot(page, await rectOf(page, 'body'), 1, log.at(-1), 0);
+  } finally {
+    await close();
+    server.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  writeFileSync(join(out, 'verification.json'), `${JSON.stringify(facts, null, 2)}\n`);
+  for (const f of log) console.log(f);
+  console.log(JSON.stringify(facts));
+}
+
+/** README with sizes, dimensions and SHA-256 of every file in the folder. */
+function manifest(dir, intro) {
+  const rows = [];
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    )) {
+      const f = join(d, e.name);
+      if (e.isDirectory()) walk(f);
+      else if (e.name !== 'README.txt') {
+        const b = readFileSync(f);
+        const dim =
+          b.subarray(1, 4).toString() === 'PNG'
+            ? `${b.readUInt32BE(16)}x${b.readUInt32BE(20)}`
+            : '';
+        rows.push(
+          `${relative(dir, f).replaceAll('\\', '/')}  ${statSync(f).size} bytes  ${dim}  sha256 ${createHash('sha256').update(b).digest('hex')}`,
+        );
+      }
+    }
+  };
+  walk(dir);
+  writeFileSync(
+    join(dir, 'README.txt'),
+    `${readFileSync(intro, 'utf8').trimEnd()}\n\nFILES\n${rows.join('\n')}\n`,
+  );
+  console.log(`${rows.length} files listed`);
+}
+
 const [cmd, a, b] = process.argv.slice(2);
 if (cmd === 'capture' && a) await capture(resolve(a));
 else if (cmd === 'verify' && a && b) await verify(resolve(a), resolve(b));
-else throw new Error('usage: capture <exportDir> | verify <reviewDir> <screenshot.png>');
+else if (cmd === 'refine' && a) await refine(resolve(a));
+else if (cmd === 'manifest' && a && b) manifest(resolve(a), resolve(b));
+else
+  throw new Error(
+    'usage: capture <exportDir> | verify <reviewDir> <screenshot.png> | refine <exportDir> | manifest <dir> <intro.txt>',
+  );
