@@ -429,3 +429,16 @@ Real LINE messages sent in EP05: **0**.
 - Stage 3 prepared (checklist): production has 0 appointments / 0 reminder rules, so the DISABLED worker will find nothing due.
 
 Real LINE messages sent in EP05: **0**.
+
+## Session 4 — 2026-12-03 13:13–13:20 +07:00 — Stage 3 COMPLETE (worker DISABLED)
+
+- Owner approval "Approve stage 3: worker DISABLED".
+- Real webhook event (owner's message to Sally, 13:13:41): `POST /api/line/webhook` 200 in 43 ms; one `webhook_events` row — `type=message`, `sourceType=user`, `receivedAt 2026-12-03 06:13:41.349` UTC, `expiresAt` +7 days. Nothing else stored: no text, no LINE id (the log carries a keyed-hash `ref` only; 0 log lines with a LINE user id or text). Friend registry unchanged (only follow/unfollow change it). Note: a diagnostic read with a driver time-zone option first showed the time shifted by 7 h; the raw column value is correct UTC (agent query artefact, not a FLOW defect).
+- `flow-deploy.ps1 -Step identity,worker-start,worker-verify` on `98c8275`: gates PASS (control EMERGENCY_STOP, configuration DISABLED, max |offset| 0.028 s, W32Time running); `flow-worker` online r0; worker-verify **10/10** (this release, clean env, mode DISABLED, start-up log `liveTest: null`, 0 warnings/errors, control EMERGENCY_STOP, api/gateway unaffected). Evidence `shared\evidence\20261203-131507-worker-verify-production.json`.
+- Heartbeat (`worker_heartbeats`): mode DISABLED, 15 s ticks (~6 ms), `lastProviderSuccessAt` null, no error class. Admin health computed by the release's own `workerState()` on the live rows: `running`, `DISABLED`, clock `not-configured`, `safeToDispatch: false`, `liveTest: null`.
+- Outbound impossible: the push client is constructed only in LIVE_TEST (`worker-runtime.ts`); the worker's PM2 env pins `FLOW_OUTBOUND_MODE=DISABLED` and has no secret-like keys. 0 appointments, 0 reminder rules, 0 deliveries, 0 quota rows, 0 group destinations; LINE consumption 0.
+- Persistence: `dump.pm2` hash identical before/after (worker not persisted); `pm2.pid` 32820 unchanged; daemons untouched; PM2 now 25 apps under 2228.
+- Doctor: `worker.state` previously reported AWAITING_APPROVAL for any online worker; it now passes only for an online **DISABLED** worker whose release has a passing `worker-verify` in the deployment journal (any other mode → FAIL). Doctor **28 PASS, 0 FAIL, 0 AWAITING** (`20261203-131623-doctor-production.json`); non-interference **PASS** (`20261203-131549-noninterference.json`).
+- Stage 4 prepared (checklist): the PM2 definition pins DISABLED and process env overrides the config file, so a canary needs a reviewed tooling change and a new release, built only after approval. Single destination: owner's private chat `b924c380…541f`.
+
+Real LINE messages sent in EP05: **0**.

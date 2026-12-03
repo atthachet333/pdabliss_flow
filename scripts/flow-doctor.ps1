@@ -174,7 +174,16 @@ foreach ($p in $flow) {
   C "pm2.env.$($p.name)" $(if (@($p.secretLikeEnvKeys).Count -eq 0 -and @($p.envKeysOutsideAllowList).Count -eq 0) { 'PASS' } else { 'FAIL' }) "secret-like keys=$(@($p.secretLikeEnvKeys).Count) outside allow-list=$(@($p.envKeysOutsideAllowList).Count) [$($p.envKeysOutsideAllowList -join ',')]" 'no secret-like / non-allow-listed keys in PM2 env (dump.pm2)' 'Restart from deploy\ecosystem.config.cjs.' 'G'
 }
 $wk = $pm | Where-Object name -eq "$($cfg.prefix)-worker"
-C 'worker.state' $(if (-not $pm2Ok) { 'BLOCKED' } elseif (-not $wk -or $wk.status -ne 'online') { 'PASS' } else { 'AWAITING_APPROVAL' }) $(if ($wk) { $wk.status } else { 'not registered' }) 'not running until owner approves a DISABLED startup' '' 'M'
+# An online worker is expected only after the owner-approved DISABLED start (stage 3), evidenced by
+# a passing worker-verify of the same release in the deployment journal. Any other mode is a FAIL:
+# no approved tooling starts it in another mode.
+$wkState = if (-not $pm2Ok) { 'BLOCKED' } elseif (-not $wk -or $wk.status -ne 'online') { 'PASS' } else {
+  $wv = (Get-FlowJournalState)["$Target/worker-verify"]
+  if ($wk.flowEnv.FLOW_OUTBOUND_MODE -ne 'DISABLED') { 'FAIL' }
+  elseif ($wv -and $wv.status -eq 'PASS' -and $wv.detail.releaseId -eq $wk.flowEnv.FLOW_RELEASE_ID) { 'PASS' }
+  else { 'AWAITING_APPROVAL' }
+}
+C 'worker.state' $wkState $(if ($wk) { "$($wk.status) mode=$($wk.flowEnv.FLOW_OUTBOUND_MODE) release=$($wk.flowEnv.FLOW_RELEASE_ID) restarts=$($wk.restarts)" } else { 'not registered' }) 'not running, or online DISABLED after an approved, verified worker-start of this release' 'Stop with flow-deploy.ps1 -Step worker-stop.' 'M'
 $ls = Get-FlowListeners @($cfg.api, $cfg.gateway)
 $own = @($flow | Where-Object status -eq 'online' | ForEach-Object { $_.pid })
 $foreignL = @($ls | Where-Object { $own -notcontains $_.pid })

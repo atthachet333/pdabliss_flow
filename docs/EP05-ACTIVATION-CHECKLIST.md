@@ -1,12 +1,12 @@
 # EP05 — Controlled LINE activation checklist (owner)
 
-State on 2026-12-03 12:57: passive production deployment verified; Platform Owner bootstrapped
-and administration accepted; **stages 1 and 2 complete**. Stages 3–6 not started. Each stage needs the
+State on 2026-12-03 13:20: passive production deployment verified; Platform Owner bootstrapped
+and administration accepted; **stages 1, 2 and 3 complete**. Stages 4–6 not started. Each stage needs the
 owner's explicit approval, given in chat with the exact phrase shown, and only after the previous
 stage is verified.
 
-Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker not
-registered, LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
+Current safety state: outbound `DISABLED`, persistent control `EMERGENCY_STOP`, worker online in
+`DISABLED` mode (no LINE client; not in PM2 startup persistence), LINE webhook ON → `https://flow.pdabliss.com/api/line/webhook` (signed requests only;
 unsigned → 401; FLOW never replies), LINE Login unpublished, no Rich Menu, group delivery impossible (`allowGroupPush: false` in code),
 unrestricted `PRODUCTION` mode refused in code. Real LINE messages sent: 0.
 
@@ -15,16 +15,16 @@ Production release: `20261202-200256-flow-98c8275` (worker fixes; promoted and p
 
 ## Dependency order
 
-| Stage | What                                            | Who                                                       | Approval phrase                                                  | Sends LINE messages?                         |
-| ----- | ----------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | -------------------------------------------- |
-| 0     | Owner administration acceptance                 | done 2026-12-01 23:38                                     | —                                                                | no                                           |
-| 1     | LINE Messaging credentials + release 98c8275    | done 2026-12-03 12:50                                     | given 2026-12-03                                                 | no                                           |
-| 2     | Webhook enabled in LINE Developers              | done 2026-12-03 12:57                                     | given 2026-12-03                                                 | no (FLOW never replies)                      |
-| 3     | Worker in DISABLED mode                         | agent                                                     | `Approve stage 3: worker DISABLED`                               | no (no LINE client exists in this mode)      |
-| 4     | Bounded canary (LIVE_TEST)                      | owner (Owner Console) + agent                             | `Approve stage 4: canary <session> cap <1-3> until <time ≤ 2 h>` | **yes, at most 1–3 to the owner's own chat** |
-| 5     | LINE Login publication                          | owner (console)                                           | `Approve stage 5: publish LINE Login`                            | no                                           |
-| 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                                     | no                                           |
-| —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                                | —                                            |
+| Stage | What                                            | Who                                                       | Approval phrase                                                  | Sends LINE messages?                        |
+| ----- | ----------------------------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------- |
+| 0     | Owner administration acceptance                 | done 2026-12-01 23:38                                     | —                                                                | no                                          |
+| 1     | LINE Messaging credentials + release 98c8275    | done 2026-12-03 12:50                                     | given 2026-12-03                                                 | no                                          |
+| 2     | Webhook enabled in LINE Developers              | done 2026-12-03 12:57                                     | given 2026-12-03                                                 | no (FLOW never replies)                     |
+| 3     | Worker in DISABLED mode                         | done 2026-12-03 13:15                                     | given 2026-12-03                                                 | no (no LINE client exists in this mode)     |
+| 4     | Single private canary (LIVE_TEST)               | agent builds tooling, then owner + agent                  | `Approve stage 4: canary <session> cap 1 window <minutes ≤ 120>` | **yes, exactly 1, to the owner's own chat** |
+| 5     | LINE Login publication                          | owner (console)                                           | `Approve stage 5: publish LINE Login`                            | no                                          |
+| 6     | Rich Menu                                       | owner (console)                                           | `Approve stage 6: Rich Menu`                                     | no                                          |
+| —     | Group delivery, unrestricted PRODUCTION sending | not available in this release (code change + new episode) | —                                                                | —                                           |
 
 ## Stage 1 — LINE Messaging credentials (no activation effect) — DONE 2026-12-03
 
@@ -91,7 +91,16 @@ recorded PENDING and never authorised automatically). Note: the owner's private-
 already exists (`ACTIVE`, created at LINE sign-in); the webhook adds friend status, which LINE
 requires for any push to that chat.
 
-## Stage 3 — Worker in DISABLED mode (no outbound)
+## Stage 3 — Worker in DISABLED mode (no outbound) — DONE 2026-12-03
+
+Result: gates passed (control EMERGENCY_STOP, configuration DISABLED, clock offset 0.028 s); `flow-worker`
+online from `98c8275`, 0 restarts, clean environment, mode DISABLED, `liveTest: null`; worker-verify
+10/10; heartbeat every 15 s (`lastProviderSuccessAt` null, no error class); the release's own Admin
+health logic on the live heartbeat → `running`, `DISABLED`, `safeToDispatch: false`. In code the push
+client exists only in LIVE_TEST (`worker-runtime.ts`); the token is not in the worker's PM2 env.
+0 appointments, 0 reminder rules, 0 deliveries, 0 group destinations; LINE consumption 0.
+`dump.pm2` byte-identical (worker not persisted); `pm2.pid` unchanged (32820); daemons untouched.
+Doctor 28 PASS (`worker.state` now PASS for a verified DISABLED start); non-interference PASS.
 
 Agent (after the approval phrase), on the promoted release:
 
@@ -116,27 +125,50 @@ Containment (agent, or owner on the server console):
 
 ```n
 
-## Stage 4 — Bounded canary (the first real messages)
+## Stage 4 — Single private canary (the first real message)
 
-Prerequisites: stages 1–3 verified; the owner has added the FLOW bot as a LINE friend (its private
-chat destination is ACTIVE); owner chooses a session label (`[a-z0-9-]{3,40}`), a cap of 1–3 and an
-end time at most 2 hours ahead. Code limits (enforced at start, cannot be raised by config):
-LIVE_TEST only, approval `owner-approved:production:<session>`, at most 2 private ACTIVE
-destinations that exist in production, never a group, cap ≤ 3, window ≤ 2 h; unrestricted
-PRODUCTION mode is refused.
+Why tooling is still needed: the worker's PM2 definition pins `FLOW_OUTBOUND_MODE=DISABLED`, and
+the process environment overrides the protected configuration file, so no file edit can switch the
+running worker to sending. A LIVE_TEST start exists only after a reviewed code change and a new
+release — built **after** approval, so nothing that can send exists before it.
 
-Sequence:
+Approval phrase (example): `Approve stage 4: canary owner-canary-1 cap 1 window 60` — session label
+`[a-z0-9-]{3,40}`, cap **1**, window in minutes (≤ 120) counted from the moment the canary worker
+starts. Fixed by the approval: exactly one destination, the owner's own private chat (FLOW
+destination `b924c380…541f`, PRIVATE_USER, ACTIVE; owner confirmed as Sally's friend by LINE);
+never a group; code limits on top: `owner-approved:production:<session>`, cap ≤ 3, window ≤ 2 h,
+PRODUCTION mode refused.
 
-1. Agent prepares and rehearses the guarded canary step (not built yet — deliberately, so no
-   tooling exists that can send before approval), shows the exact destination (the owner's own
-   private chat, masked), cap and window.
-2. Owner opens FLOW from LINE (a fresh LINE sign-in is required: changing the delivery control
-   needs a LINE login within the last 15 minutes) → Admin → Notifications → set control to
-   **RUNNING** for the window.
-3. Agent starts the canary worker, watches each send (cap enforced by the worker), stops it at the
-   cap or the end time.
-4. Owner sets the control back to **EMERGENCY_STOP** (or PAUSED); agent verifies, returns the
-   worker to DISABLED or stops it, and journals every delivery outcome.
+A. Build and rehearse (agent; cannot send):
+
+1. Ecosystem: the worker's mode comes from the guarded launch value (`DISABLED` or `LIVE_TEST`);
+   for LIVE_TEST the step passes only the non-secret canary values (`FLOW_LIVE_TEST_APPROVED`,
+   `_SESSION`, `_DESTINATIONS` = one FLOW destination id, `_CAP`, `_UNTIL`). Allow-lists in
+   `flow-lib.ps1` / `flow-pm2-list.mjs` extended for exactly these keys.
+2. `flow-deploy.ps1 -Step worker-canary -Session … -Cap 1 -WindowMinutes …`: gates — control
+   EMERGENCY_STOP at start, clock < 1 s, destination = the owner's private ACTIVE chat only, owner
+   is a LINE friend (profile 200), quota remaining ≥ cap, worker not persisted. Plus
+   `worker-canary-end` (stop LIVE_TEST worker, restart DISABLED). Unit tests for the env plumbing
+   and every refusal.
+3. Rehearsal target (no LINE token there): proves plumbing and refusals without any send.
+4. New release: stop the DISABLED worker → deploy API/gateway (restart of a few seconds), verify,
+   promote, persist → worker back to DISABLED → doctor, non-interference.
+
+B. Canary run (about 30 minutes):
+
+1. Agent: `worker-canary` → LIVE_TEST worker starts while control is still EMERGENCY_STOP (nothing
+   can be sent); heartbeat shows LIVE_TEST, cap 1, end time.
+2. Owner: open FLOW **from LINE** (a fresh sign-in; control changes need one within 15 minutes) →
+   Admin → Notifications → control **RUNNING**.
+3. Owner: create one appointment — neutral title (e.g. "FLOW canary"), private, start ≈ 20
+   minutes ahead, **one** reminder "10 minutes before" (remove any default reminders), destination
+   **แชตส่วนตัว (private chat)**.
+4. The reminder fires; the worker sends one push to the owner's chat. Agent watches the delivery
+   (SENDING → ACCEPTED), LINE consumption 0 → 1, worker logs.
+5. Owner confirms receipt in LINE and that its link opens FLOW.
+6. Agent immediately applies the audited server-side emergency stop (no web step needed), ends the
+   canary (worker back to DISABLED), verifies: exactly 1 accepted delivery to `b924c380…541f`, no
+   other deliveries, consumption 1, control EMERGENCY_STOP; journals the result.
 
 Containment at any time (server console, no web access needed):
 
@@ -145,7 +177,6 @@ Containment at any time (server console, no web access needed):
 powershell -NoProfile -ExecutionPolicy Bypass -File D:\S2A_PROJECT\pdabliss_flow\scripts\flow-rollback.ps1 -Mode contain -Confirm production
 
 ```
-
 ## Stage 5 — LINE Login publication
 
 Owner, LINE Developers → the **LINE Login** channel → channel status **Developing → Published**.
