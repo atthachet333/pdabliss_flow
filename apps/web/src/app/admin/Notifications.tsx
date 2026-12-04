@@ -14,7 +14,9 @@ import {
   DELIVERY_STATUS_LABEL_TH,
   DELIVERY_STATUS_GROUP_LABEL_TH,
   DELIVERY_STATUSES,
+  type CohortDto,
   type DeliveryItemDto,
+  type MonitorLevelDto,
   type DeliveryStatus,
   type NotificationOverviewDto,
   type SallyTemplateId,
@@ -190,6 +192,167 @@ function ControlPanel({ d, onChanged }: { d: NotificationOverviewDto; onChanged:
   );
 }
 
+const MONITOR_LEVEL_TEXT: Record<MonitorLevelDto, string> = {
+  OK: 'ปกติ',
+  INFO: 'ข้อมูล',
+  WARNING: 'เตือน',
+  CRITICAL: 'วิกฤต — หยุดส่งอัตโนมัติ',
+  UNKNOWN: 'ไม่ทราบสถานะ',
+};
+
+/** EP05 (AUD-004): the scheduled FLOW monitor's latest checks and incidents (read-only). */
+function MonitorPanel() {
+  const { api } = useApp();
+  const load = useLoad(() => api.monitorStatus(), 'adm-monitor');
+  const m = load.data;
+  const open = m?.incidents.filter((i) => i.status === 'OPEN') ?? [];
+  return (
+    <section className="adm-card" aria-labelledby="mon-title">
+      <h2 className="adm-card__title" id="mon-title">
+        การเฝ้าระวังระบบ (FLOW monitor)
+      </h2>
+      {!m ? (
+        <p aria-busy={load.state === 'loading'}>
+          {load.state === 'error' ? errorText(load.error) : 'กำลังโหลด…'}
+        </p>
+      ) : (
+        <>
+          <p role="status">
+            <strong>{MONITOR_LEVEL_TEXT[m.level]}</strong>
+            <span className="f-hint">
+              {' '}
+              · ตรวจล่าสุด {m.lastRunAt ? fireText(m.lastRunAt) : 'ยังไม่เคยตรวจ'}
+            </span>
+          </p>
+          {m.stale ? (
+            <Notice tone="caution">
+              ตัวตรวจอัตโนมัติไม่ได้รายงานเกิน 20 นาที (หรือยังไม่ได้เปิดใช้) — สถานะด้านล่างอาจไม่เป็นปัจจุบัน
+            </Notice>
+          ) : null}
+          {open.length ? (
+            <ul className="adm-chips">
+              {open.map((i) => (
+                <li key={i.id} className="adm-chip">
+                  <span>
+                    {MONITOR_LEVEL_TEXT[i.level]} · {i.check}
+                    {i.contained ? ' · หยุดฉุกเฉินแล้ว' : ''}
+                  </span>
+                  <span className="f-hint">{i.detail}</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="f-hint">ไม่มีเหตุผิดปกติที่ยังเปิดอยู่</p>
+          )}
+          <details>
+            <summary>ผลการตรวจทั้งหมด ({m.checks.length})</summary>
+            <ul className="adm-fine">
+              {m.checks.map((c) => (
+                <li key={c.name}>
+                  {MONITOR_LEVEL_TEXT[c.level]} · {c.name} — {c.detail}
+                </li>
+              ))}
+            </ul>
+          </details>
+          <p className="adm-fine">
+            เหตุวิกฤตจะหยุดการส่งฉุกเฉินให้อัตโนมัติ และจะไม่เริ่มส่งเองเมื่อหายแล้ว — ต้องตรวจสอบแล้วกด “เริ่มส่งต่อ”
+            ด้านบน
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** EP05 (AUD-003): owner-approved beta participants; nobody is added automatically. */
+function BetaCohortPanel() {
+  const { api, toast } = useApp();
+  const { run: sensitive, dialog } = useSensitive();
+  const load = useLoad(() => api.betaCohort(), 'adm-cohort');
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [shown, setShown] = useState<CohortDto | null>(null);
+  const c = shown ?? load.data;
+  const change = async (action: 'add' | 'remove', userId: string) => {
+    if (!c?.label) return;
+    const label = c.label;
+    setError(null);
+    try {
+      await sensitive(async () => {
+        setBusy(userId);
+        try {
+          setShown(await api.changeBetaCohort({ action, label, userId }));
+          toast(action === 'add' ? 'เพิ่มผู้ร่วมทดลองแล้ว' : 'นำออกจากผู้ร่วมทดลองแล้ว');
+        } finally {
+          setBusy(null);
+        }
+      });
+    } catch (e) {
+      setError(errorText(e));
+    }
+  };
+  return (
+    <section className="adm-card" aria-labelledby="cohort-title">
+      <h2 className="adm-card__title" id="cohort-title">
+        ผู้ร่วมทดลองที่รับแจ้งเตือนจริง (Internal beta)
+      </h2>
+      {!c ? (
+        <p aria-busy={load.state === 'loading'}>
+          {load.state === 'error' ? errorText(load.error) : 'กำลังโหลด…'}
+        </p>
+      ) : !c.label ? (
+        <p className="f-hint">
+          ยังไม่มีการอนุมัติส่งจริง (PRODUCTION) ทำงานอยู่ — เมื่อเริ่มแล้วจะเลือกผู้ร่วมทดลองได้ที่นี่
+        </p>
+      ) : (
+        <>
+          <p className="f-hint">
+            การอนุมัติ <strong>{c.label}</strong> · {c.members.length}/{c.limit} คน ·
+            ส่งเฉพาะแชตส่วนตัวของคนในรายชื่อนี้
+          </p>
+          {error ? <Notice tone="block">{error}</Notice> : null}
+          <ul className="adm-chips">
+            {c.members.map((m) => (
+              <li key={m.userId} className="adm-chip">
+                <span>
+                  {m.displayName}
+                  {m.privateChat ? '' : ' · ยังไม่มีแชตส่วนตัวกับ Sally'}
+                </span>
+                <Button busy={busy === m.userId} onClick={() => change('remove', m.userId)}>
+                  นำออก
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {c.members.length < c.limit && c.candidates.length ? (
+            <details>
+              <summary>เพิ่มผู้ร่วมทดลอง (เลือกจากบัญชีที่อนุมัติแล้ว)</summary>
+              <ul className="adm-chips">
+                {c.candidates.map((u) => (
+                  <li key={u.userId} className="adm-chip">
+                    <span>
+                      {u.displayName}
+                      {u.privateChat ? '' : ' · ยังไม่มีแชตส่วนตัว'}
+                    </span>
+                    <Button busy={busy === u.userId} onClick={() => change('add', u.userId)}>
+                      เพิ่ม
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+          <p className="adm-fine">
+            การอนุมัติเข้าใช้ FLOW ไม่ได้เพิ่มผู้ใช้เข้ารายชื่อนี้ · ไม่มีรายชื่อ = ไม่ส่ง ·
+            ระบบตรวจรายชื่ออีกครั้งก่อนส่งทุกข้อความ · ทุกการเปลี่ยนแปลงถูกบันทึกในประวัติความปลอดภัย
+          </p>
+        </>
+      )}
+      {dialog}
+    </section>
+  );
+}
+
 export function NotificationsPage() {
   const { api } = useApp();
   const load = useLoad(() => api.notificationOverview(), 'adm-notif');
@@ -246,6 +409,8 @@ export function NotificationsPage() {
             </section>
           </div>
           <ControlPanel d={d} onChanged={load.reload} />
+          <MonitorPanel />
+          <BetaCohortPanel />
           <section className="adm-card">
             <h2 className="adm-card__title">คิวการส่ง (งานส่งต่อปลายทาง)</h2>
             <ul className="adm-chips">

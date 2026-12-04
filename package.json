@@ -24,7 +24,7 @@
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "npm run build:shared && npm run test --workspaces --if-present && node --test scripts/db-drift.test.mjs scripts/ecosystem.test.mjs",
+    "test": "npm run build:shared && npm run test --workspaces --if-present && node --test scripts/db-drift.test.mjs scripts/ecosystem.test.mjs scripts/flow-monitor-report.test.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "brand:generate": "node scripts/generate-brand-assets.mjs",
     "access": "node scripts/flow-access.mjs",

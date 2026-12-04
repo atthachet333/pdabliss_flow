@@ -49,6 +49,9 @@ import {
   type FriendshipStatus,
   type HeartbeatRow,
   type LineFriendRow,
+  type CohortMemberRow,
+  type MonitorCheckRow,
+  type MonitorIncidentRow,
   type QuotaMonthRow,
   type ReminderActivityRow,
   type ReminderStatus,
@@ -1272,6 +1275,101 @@ export class PrismaStore implements Store {
     });
     return r?.acceptedAt ?? null;
   }
+  async countSendOutcomes(q: { statuses: DeliveryStatus[]; since: Date }) {
+    return this.db.notificationDelivery.count({
+      where: {
+        status: { in: q.statuses },
+        attempts: { gt: 0 },
+        mode: { in: ['LIVE_TEST', 'PRODUCTION'] },
+        updatedAt: { gte: q.since },
+      },
+    });
+  }
+
+  // ───────── EP05 beta cohort
+  async getCohortMember(cohort: string, userId: string, lock = false) {
+    if (lock) {
+      const [row] = await this.db.$queryRaw<CohortMemberRow[]>`
+        SELECT id, cohort, userId, addedByUserId, addedAt, removedByUserId, removedAt, version,
+          updatedAt
+        FROM notification_cohort_members WHERE cohort = ${cohort} AND userId = ${userId}
+        FOR UPDATE`;
+      return row ? { ...row, version: Number(row.version) } : null;
+    }
+    return this.db.notificationCohortMember.findUnique({
+      where: { cohort_userId: { cohort, userId } },
+    });
+  }
+  async listCohortMembers(q: {
+    cohort?: string;
+    userId?: string;
+    activeOnly?: boolean;
+    limit: number;
+  }) {
+    return this.db.notificationCohortMember.findMany({
+      where: {
+        ...(q.cohort !== undefined ? { cohort: q.cohort } : {}),
+        ...(q.userId !== undefined ? { userId: q.userId } : {}),
+        ...(q.activeOnly ? { removedAt: null } : {}),
+      },
+      orderBy: [{ addedAt: 'asc' }, { id: 'asc' }],
+      take: q.limit,
+    });
+  }
+  async countActiveCohortMembers(cohort: string) {
+    return this.db.notificationCohortMember.count({ where: { cohort, removedAt: null } });
+  }
+  async insertCohortMember(row: CohortMemberRow) {
+    await guarded(this.db.notificationCohortMember.create({ data: row }));
+  }
+  async updateCohortMember(
+    id: string,
+    expectedVersion: number,
+    patch: Partial<
+      Pick<
+        CohortMemberRow,
+        'addedByUserId' | 'addedAt' | 'removedByUserId' | 'removedAt' | 'updatedAt'
+      >
+    >,
+  ) {
+    const n = await this.db.notificationCohortMember.updateMany({
+      where: { id, version: expectedVersion },
+      data: { ...patch, version: { increment: 1 } },
+    });
+    return n.count === 1 ? this.db.notificationCohortMember.findUnique({ where: { id } }) : null;
+  }
+
+  // ───────── EP05 monitor
+  async listMonitorChecks() {
+    return (await this.db.monitorCheck.findMany({ orderBy: { name: 'asc' } })) as MonitorCheckRow[];
+  }
+  async upsertMonitorCheck(row: MonitorCheckRow) {
+    const { name, ...rest } = row;
+    await this.db.monitorCheck.upsert({ where: { name }, create: row, update: rest });
+  }
+  async getOpenIncident(checkName: string) {
+    return (await this.db.monitorIncident.findFirst({
+      where: { checkName, status: 'OPEN' },
+      orderBy: [{ openedAt: 'desc' }],
+    })) as MonitorIncidentRow | null;
+  }
+  async insertIncident(row: MonitorIncidentRow) {
+    await this.db.monitorIncident.create({ data: row });
+  }
+  async updateIncident(
+    id: string,
+    patch: Partial<Omit<MonitorIncidentRow, 'id' | 'checkName' | 'openedAt'>>,
+  ) {
+    await this.db.monitorIncident.updateMany({ where: { id }, data: patch });
+  }
+  async listIncidents(q: { status?: 'OPEN' | 'RESOLVED'; limit: number }) {
+    return (await this.db.monitorIncident.findMany({
+      where: q.status ? { status: q.status } : {},
+      orderBy: [{ openedAt: 'desc' }, { id: 'asc' }],
+      take: q.limit,
+    })) as MonitorIncidentRow[];
+  }
+
   async getControl(lock = false) {
     if (lock) {
       // Return the locking read itself. A plain read here would open a snapshot before

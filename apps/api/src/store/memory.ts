@@ -29,6 +29,9 @@ import {
   type FriendshipStatus,
   type HeartbeatRow,
   type LineFriendRow,
+  type CohortMemberRow,
+  type MonitorCheckRow,
+  type MonitorIncidentRow,
   type QuotaMonthRow,
   type ReminderActivityRow,
   type ReminderStatus,
@@ -70,6 +73,9 @@ interface State {
   quota: Map<string, QuotaMonthRow>;
   heartbeats: Map<string, HeartbeatRow>;
   friends: Map<string, LineFriendRow>;
+  cohort: Map<string, CohortMemberRow>;
+  monitorChecks: Map<string, MonitorCheckRow>;
+  incidents: Map<string, MonitorIncidentRow>;
 }
 
 function emptyState(): State {
@@ -99,6 +105,9 @@ function emptyState(): State {
     quota: new Map(),
     heartbeats: new Map(),
     friends: new Map(),
+    cohort: new Map(),
+    monitorChecks: new Map(),
+    incidents: new Map(),
   };
 }
 
@@ -1102,6 +1111,102 @@ export class MemoryStore implements Store {
         max = d.acceptedAt;
     return max ? new Date(max) : null;
   }
+  async countSendOutcomes(q: { statuses: DeliveryStatus[]; since: Date }) {
+    let n = 0;
+    for (const d of this.s.deliveries.values())
+      if (
+        q.statuses.includes(d.status) &&
+        d.attempts > 0 &&
+        (d.mode === 'LIVE_TEST' || d.mode === 'PRODUCTION') &&
+        d.updatedAt >= q.since
+      )
+        n += 1;
+    return n;
+  }
+
+  // EP05 beta cohort
+  async getCohortMember(cohort: string, userId: string) {
+    for (const m of this.s.cohort.values())
+      if (m.cohort === cohort && m.userId === userId) return clone(m);
+    return null;
+  }
+  async listCohortMembers(q: {
+    cohort?: string;
+    userId?: string;
+    activeOnly?: boolean;
+    limit: number;
+  }) {
+    return [...this.s.cohort.values()]
+      .filter(
+        (m) =>
+          (q.cohort === undefined || m.cohort === q.cohort) &&
+          (q.userId === undefined || m.userId === q.userId) &&
+          (!q.activeOnly || m.removedAt === null),
+      )
+      .sort((a, b) => a.addedAt.getTime() - b.addedAt.getTime() || a.id.localeCompare(b.id))
+      .slice(0, q.limit)
+      .map(clone);
+  }
+  async countActiveCohortMembers(cohort: string) {
+    let n = 0;
+    for (const m of this.s.cohort.values()) if (m.cohort === cohort && m.removedAt === null) n += 1;
+    return n;
+  }
+  async insertCohortMember(row: CohortMemberRow) {
+    if (!this.s.users.has(row.userId)) throw new StoreConflictError('foreign-key');
+    for (const m of this.s.cohort.values())
+      if (m.cohort === row.cohort && m.userId === row.userId)
+        throw new StoreConflictError('cohort-member');
+    this.s.cohort.set(row.id, clone(row));
+  }
+  async updateCohortMember(
+    id: string,
+    expectedVersion: number,
+    patch: Partial<
+      Pick<
+        CohortMemberRow,
+        'addedByUserId' | 'addedAt' | 'removedByUserId' | 'removedAt' | 'updatedAt'
+      >
+    >,
+  ) {
+    const m = this.s.cohort.get(id);
+    if (!m || m.version !== expectedVersion) return null;
+    Object.assign(m, clone(patch), { version: m.version + 1 });
+    return clone(m);
+  }
+
+  // EP05 monitor
+  async listMonitorChecks() {
+    return [...this.s.monitorChecks.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(clone);
+  }
+  async upsertMonitorCheck(row: MonitorCheckRow) {
+    this.s.monitorChecks.set(row.name, clone(row));
+  }
+  async getOpenIncident(checkName: string) {
+    for (const i of this.s.incidents.values())
+      if (i.checkName === checkName && i.status === 'OPEN') return clone(i);
+    return null;
+  }
+  async insertIncident(row: MonitorIncidentRow) {
+    this.s.incidents.set(row.id, clone(row));
+  }
+  async updateIncident(
+    id: string,
+    patch: Partial<Omit<MonitorIncidentRow, 'id' | 'checkName' | 'openedAt'>>,
+  ) {
+    const i = this.s.incidents.get(id);
+    if (i) Object.assign(i, clone(patch));
+  }
+  async listIncidents(q: { status?: 'OPEN' | 'RESOLVED'; limit: number }) {
+    return [...this.s.incidents.values()]
+      .filter((i) => q.status === undefined || i.status === q.status)
+      .sort((a, b) => b.openedAt.getTime() - a.openedAt.getTime() || a.id.localeCompare(b.id))
+      .slice(0, q.limit)
+      .map(clone);
+  }
+
   async getControl() {
     return this.s.control ? clone(this.s.control) : null;
   }

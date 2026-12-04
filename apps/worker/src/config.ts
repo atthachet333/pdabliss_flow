@@ -206,7 +206,7 @@ export function parseWorkerConfig(
         `FLOW_PRODUCTION_UNTIL: an approval may last at most ${PRODUCTION_LIMITS.maxApprovalDays} days`,
       );
     const L = PRODUCTION_LIMITS;
-    const lim = (name: string, k: keyof Omit<typeof L, 'maxApprovalDays'>) =>
+    const lim = (name: string, k: keyof Omit<typeof L, 'maxApprovalDays' | 'maxCohort'>) =>
       int(env[name], L[k].default, L[k].min, L[k].max, name, problems);
     production = {
       label,

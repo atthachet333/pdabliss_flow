@@ -93,6 +93,9 @@ export const DELIVERY_REASONS = [
   'production-window-closed',
   'production-budget-reached',
   'production-rate-limit',
+  // EP05 internal beta: PRODUCTION sends only to the owner-approved cohort
+  'not-in-beta-cohort',
+  'beta-cohort-over-limit',
   // quota
   'quota-exhausted',
   'quota-unavailable',
@@ -146,6 +149,20 @@ export const PRODUCTION_LIMITS = {
   dailyLimit: { min: 1, max: 300, default: 60 },
   /** An approval expires; renewing it is an explicit owner decision. */
   maxApprovalDays: 120,
+  /** Owner-approved internal beta participants per approval label (AUD-003). */
+  maxCohort: 5,
+} as const;
+
+/**
+ * EP05 durable circuit breakers (AUD-002). Counted from delivery rows in the database, so tick
+ * boundaries, restarts, several workers and approval label changes cannot reset them. The window
+ * never reaches back before the owner's last resume (the review resets the count).
+ *  - any DELIVERY_UNCERTAIN since the last resume → EMERGENCY_STOP
+ *  - FAILED deliveries that reached LINE: `failedTrip` within `failedWindowMs` → EMERGENCY_STOP
+ */
+export const PRODUCTION_BREAKERS = {
+  failedTrip: 3,
+  failedWindowMs: 60 * 60_000,
 } as const;
 
 /** LINE: a retry key is valid for 24 hours after the first request. FLOW stays well inside. */
@@ -365,6 +382,8 @@ export const DELIVERY_REASON_LABEL_TH: Partial<Record<DeliveryReason, string>> =
   'production-window-closed': 'การอนุมัติส่งจริงหมดอายุ',
   'production-budget-reached': 'ครบงบข้อความของเดือนนี้',
   'production-rate-limit': 'ส่งถี่เกินกำหนด — ระบบหยุดฉุกเฉินอัตโนมัติ',
+  'not-in-beta-cohort': 'ผู้รับไม่ได้อยู่ในรายชื่อผู้ร่วมทดลอง',
+  'beta-cohort-over-limit': 'รายชื่อผู้ร่วมทดลองเกินจำนวนที่อนุมัติ — หยุดฉุกเฉิน',
   'quota-exhausted': 'โควตาเดือนนี้หมด',
   'quota-unavailable': 'อ่านโควตาไม่ได้',
   'quota-stale': 'ข้อมูลโควตาไม่เป็นปัจจุบัน',

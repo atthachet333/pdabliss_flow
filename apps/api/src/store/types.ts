@@ -429,6 +429,44 @@ export interface HeartbeatRow {
   allowListSize: number | null;
 }
 
+/** EP05 owner-approved internal beta participant (AUD-003). removedAt set = not a member. */
+export interface CohortMemberRow {
+  id: string;
+  cohort: string;
+  userId: string;
+  addedByUserId: string;
+  addedAt: Date;
+  removedByUserId: string | null;
+  removedAt: Date | null;
+  version: number;
+  updatedAt: Date;
+}
+
+export type MonitorLevel = 'OK' | 'INFO' | 'WARNING' | 'CRITICAL' | 'UNKNOWN';
+
+/** EP05 FLOW monitor: latest result per check (AUD-004). */
+export interface MonitorCheckRow {
+  name: string;
+  level: MonitorLevel;
+  detail: string;
+  observedAt: Date;
+  changedAt: Date;
+}
+
+export interface MonitorIncidentRow {
+  id: string;
+  checkName: string;
+  level: MonitorLevel;
+  status: 'OPEN' | 'RESOLVED';
+  detail: string;
+  openedAt: Date;
+  lastSeenAt: Date;
+  occurrences: number;
+  contained: boolean;
+  alertedAt: Date | null;
+  resolvedAt: Date | null;
+}
+
 export interface LineFriendRow {
   id: string;
   lineUserId: string;
@@ -737,6 +775,44 @@ export interface Store {
     includeAmbiguousRetries?: boolean;
   }): Promise<{ jobs: number; cost: number }>;
   lastAcceptedAt(appointmentIds?: string[]): Promise<Date | null>;
+  /**
+   * EP05 durable breakers: deliveries in `statuses` that reached (or may have reached) LINE —
+   * attempts > 0 in a sending mode (LIVE_TEST / PRODUCTION) — last updated at or after `since`.
+   */
+  countSendOutcomes(q: { statuses: DeliveryStatus[]; since: Date }): Promise<number>;
+
+  // EP05 internal beta cohort (owner-approved; never filled automatically)
+  getCohortMember(cohort: string, userId: string, lock?: boolean): Promise<CohortMemberRow | null>;
+  listCohortMembers(q: {
+    cohort?: string;
+    userId?: string;
+    activeOnly?: boolean;
+    limit: number;
+  }): Promise<CohortMemberRow[]>;
+  countActiveCohortMembers(cohort: string): Promise<number>;
+  insertCohortMember(row: CohortMemberRow): Promise<void>;
+  /** Optimistic on version; increments it. */
+  updateCohortMember(
+    id: string,
+    expectedVersion: number,
+    patch: Partial<
+      Pick<
+        CohortMemberRow,
+        'addedByUserId' | 'addedAt' | 'removedByUserId' | 'removedAt' | 'updatedAt'
+      >
+    >,
+  ): Promise<CohortMemberRow | null>;
+
+  // EP05 FLOW monitor (AUD-004)
+  listMonitorChecks(): Promise<MonitorCheckRow[]>;
+  upsertMonitorCheck(row: MonitorCheckRow): Promise<void>;
+  getOpenIncident(checkName: string): Promise<MonitorIncidentRow | null>;
+  insertIncident(row: MonitorIncidentRow): Promise<void>;
+  updateIncident(
+    id: string,
+    patch: Partial<Omit<MonitorIncidentRow, 'id' | 'checkName' | 'openedAt'>>,
+  ): Promise<void>;
+  listIncidents(q: { status?: 'OPEN' | 'RESOLVED'; limit: number }): Promise<MonitorIncidentRow[]>;
 
   getControl(lock?: boolean): Promise<ControlRow | null>;
   /** Creates the control row when missing (idempotent); returns the current row. */

@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { MemoryStore } from '../../apps/api/src/store/memory.js';
+import { world } from '../../apps/api/tests/support/ep03.js';
+
+test('PRODUCTION continues the claimed batch after the first DELIVERY_UNCERTAIN', async () => {
+  const w = await world(async () => new MemoryStore());
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  await w.create(w.a, { title: 'synthetic-1', reminders: reminder });
+  await w.create(w.a, { title: 'synthetic-2', reminders: reminder });
+  await w.create(w.a, { title: 'synthetic-3', reminders: reminder });
+
+  w.at('2026-11-27T02:00:00.000Z');
+  w.pusher.script.push(
+    {
+      kind: 'retryable',
+      status: null,
+      reason: 'provider-network',
+      sent: true,
+      retryAfterMs: null,
+    },
+    { kind: 'accepted', requestId: 'accepted-2', duplicate: false },
+    { kind: 'accepted', requestId: 'accepted-3', duplicate: false },
+  );
+  const engine = w.engine('PRODUCTION', {
+    retry: { baseMs: 15_000, maxMs: 120_000, maxAttempts: 1, jitter: 0 },
+  });
+  assert.equal(await engine.refreshQuota(), 'ok');
+
+  const result = await engine.tick({ forceReconcile: true });
+  assert.equal(result.outcomes.DELIVERY_UNCERTAIN, 1);
+  assert.equal(result.outcomes.ACCEPTED, 2);
+  assert.equal(w.pusher.calls.length, 3);
+  assert.equal((await w.s.getControl())?.state, 'EMERGENCY_STOP');
+});
+
+test('repeated failures split across ticks never reach the per-tick breaker', async () => {
+  const w = await world(async () => new MemoryStore());
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  for (let i = 1; i <= 4; i += 1)
+    await w.create(w.a, { title: `synthetic-${i}`, reminders: reminder });
+
+  w.at('2026-11-27T02:00:00.000Z');
+  for (let i = 0; i < 4; i += 1)
+    w.pusher.script.push({ kind: 'rejected', status: 400, reason: 'provider-rejected' });
+  const engine = w.engine('PRODUCTION', { batchSize: 2 });
+  assert.equal(await engine.refreshQuota(), 'ok');
+
+  const first = await engine.tick({ forceReconcile: true });
+  assert.equal(first.outcomes.FAILED, 2);
+  assert.equal((await w.s.getControl())?.state, 'RUNNING');
+  const second = await engine.tick({ forceReconcile: true });
+  assert.equal(second.outcomes.FAILED, 2);
+  assert.equal(w.pusher.calls.length, 4);
+  assert.equal((await w.s.getControl())?.state, 'RUNNING');
+});
+
+test('changing the approval label resets the purported monthly FLOW budget', async () => {
+  const w = await world(async () => new MemoryStore());
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  await w.create(w.a, { title: 'synthetic-1', reminders: reminder });
+  await w.create(w.a, { title: 'synthetic-2', reminders: reminder });
+  w.at('2026-11-27T02:00:00.000Z');
+
+  const first = w.engine('PRODUCTION', {
+    batchSize: 1,
+    production: {
+      label: 'beta-a',
+      until: new Date(Date.UTC(2026, 11, 31)),
+      monthlyBudget: 1,
+      safetyReserve: 30,
+      hourlyLimit: 20,
+      dailyLimit: 60,
+    },
+  });
+  assert.equal(await first.refreshQuota(), 'ok');
+  await first.tick({ forceReconcile: true });
+  assert.equal(w.pusher.calls.length, 1);
+
+  const second = w.engine('PRODUCTION', {
+    batchSize: 1,
+    production: {
+      label: 'beta-b',
+      until: new Date(Date.UTC(2026, 11, 31)),
+      monthlyBudget: 1,
+      safetyReserve: 30,
+      hourlyLimit: 20,
+      dailyLimit: 60,
+    },
+  });
+  assert.equal(await second.refreshQuota(), 'ok');
+  await second.tick({ forceReconcile: true });
+
+  assert.equal(w.pusher.calls.length, 2);
+  assert.equal((await w.s.getQuotaMonth('2026-11'))?.committedTotal, 2);
+});

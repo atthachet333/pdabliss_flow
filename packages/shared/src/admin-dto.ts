@@ -340,3 +340,66 @@ export interface NotificationPlanDto {
   unknownCost: number;
   byReason: Record<string, number>;
 }
+
+// ───────────────────────── EP05 internal beta cohort and FLOW monitor (audit remediation)
+
+/** PRODUCTION approval label: lowercase letters, digits and hyphens. */
+export const PRODUCTION_LABEL_RE = /^[a-z0-9][a-z0-9-]{2,23}$/;
+
+export interface CohortMemberDto {
+  userId: string;
+  displayName: string;
+  userStatus: string;
+  /** The participant has an ACTIVE private Sally chat (reminders can reach them). */
+  privateChat: boolean;
+  addedAt: string;
+}
+
+export interface CohortCandidateDto {
+  userId: string;
+  displayName: string;
+  privateChat: boolean;
+}
+
+export interface CohortDto {
+  /** The approval label shown (the running PRODUCTION worker's, or the one requested). */
+  label: string | null;
+  /** Label reported by a running PRODUCTION worker, if any. */
+  productionLabel: string | null;
+  limit: number;
+  members: CohortMemberDto[];
+  /** ACTIVE users who are not members (owner choice; nobody is added automatically). */
+  candidates: CohortCandidateDto[];
+}
+
+export type MonitorLevelDto = 'OK' | 'INFO' | 'WARNING' | 'CRITICAL' | 'UNKNOWN';
+
+export interface MonitorCheckDto {
+  name: string;
+  level: MonitorLevelDto;
+  detail: string;
+  observedAt: string;
+}
+
+export interface MonitorIncidentDto {
+  id: string;
+  check: string;
+  level: MonitorLevelDto;
+  status: 'OPEN' | 'RESOLVED';
+  detail: string;
+  openedAt: string;
+  lastSeenAt: string;
+  occurrences: number;
+  contained: boolean;
+  resolvedAt: string | null;
+}
+
+export interface MonitorStatusDto {
+  /** Overall: worst open level; UNKNOWN when the monitor has never run or stopped running. */
+  level: MonitorLevelDto;
+  lastRunAt: string | null;
+  /** The scheduled monitor has not reported within its expected interval. */
+  stale: boolean;
+  checks: MonitorCheckDto[];
+  incidents: MonitorIncidentDto[];
+}

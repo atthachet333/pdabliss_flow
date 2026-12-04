@@ -229,6 +229,14 @@ C 'backup.latest' $(if ($bs -and $bs.health -eq 'HEALTHY') { 'PASS' } elseif ($b
 $task = Get-ScheduledTask -TaskName 'PDA BLISS FLOW Backup' -ErrorAction SilentlyContinue
 C 'backup.schedule' $(if ($task -and $task.State -ne 'Disabled') { 'PASS' } else { 'BLOCKED' }) $(if ($task) { "$($task.State)" } else { 'not registered' }) 'FLOW-only daily task' 'scripts\flow-backup-task.ps1 -Register' 'J'
 
+# ------------------------------------------------------------------ monitor (EP05 AUD-004)
+$mt = Get-ScheduledTask -TaskName 'PDA BLISS FLOW Monitor' -ErrorAction SilentlyContinue
+$mLatest = Join-Path $FlowShared $(if ($Target -eq 'production') { 'monitor\latest.json' } else { "monitor-$Target\latest.json" })
+$ml = if (Test-Path -LiteralPath $mLatest) { try { Get-Content -Raw -LiteralPath $mLatest | ConvertFrom-Json } catch { $null } } else { $null }
+$mAge = if ($ml -and $ml.at) { [math]::Round(((Get-Date).ToUniversalTime() - ([datetime]$ml.at).ToUniversalTime()).TotalMinutes, 1) } else { $null }
+C 'monitor.schedule' 'INFO' $(if ($mt) { "$($mt.State)" } else { 'not registered' }) 'FLOW-only task every 5 minutes (owner approval: Approve FLOW monitor task)' 'scripts\flow-monitor-task.ps1 -Register -Approval ...' 'M'
+C 'monitor.latest' $(if (-not $ml) { 'INFO' } elseif ($mAge -le 20 -and $ml.ran) { 'PASS' } else { 'FAIL' }) $(if ($ml) { "level=$($ml.level) ran=$($ml.ran) age=$mAge min" } else { 'no monitor run recorded' }) 'a monitor run < 20 min old (once the task is registered)' 'scripts\flow-monitor.ps1 / shared\monitor\ALERTS.log' 'M'
+
 # ------------------------------------------------------------------ report
 $order = @{ FAIL = 0; BLOCKED = 1; AWAITING_APPROVAL = 2; INFO = 3; PASS = 4 }
 Write-Host ''

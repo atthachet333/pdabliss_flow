@@ -70,6 +70,7 @@ model User {
   auditEntries        AuditLog[]
   appointmentEvents   AppointmentEvent[]
   createdSeries       AppointmentSeries[]   @relation("SeriesCreator")
+  cohortMemberships   NotificationCohortMember[]
 
   @@index([status])
   @@map("users")
@@ -677,6 +678,8 @@ model NotificationDelivery {
   @@index([fireAt])
   @@index([destinationId, status])
   @@index([liveSession])
+  /// EP05 durable circuit breakers (uncertain / failed since the last resume).
+  @@index([status, updatedAt])
   @@map("notification_deliveries")
 }
 
@@ -741,6 +744,78 @@ model WorkerHeartbeat {
 
   @@index([lastBeatAt])
   @@map("worker_heartbeats")
+}
+
+// ───────────────────────────── EP05 internal beta safety ─────────────────────────────
+// Additive only (migration 20261204090000_ep05_beta_safety). See
+// docs/EP05-INDEPENDENT-AUDIT-REMEDIATION.md. Creates no member, enables nothing.
+
+/// Owner-approved internal beta participants (AUD-003). A PRODUCTION approval labelled `cohort`
+/// sends a private reminder only to an ACTIVE member here. Never filled automatically: only the
+/// owner adds or removes members (audited). Removal keeps the row (removedAt) as evidence.
+model NotificationCohortMember {
+  id              String    @id @db.Char(36)
+  /// The PRODUCTION approval label this membership belongs to.
+  cohort          String    @db.VarChar(24)
+  userId          String    @db.Char(36)
+  addedByUserId   String    @db.Char(36)
+  addedAt         DateTime  @db.DateTime(3)
+  removedByUserId String?   @db.Char(36)
+  removedAt       DateTime? @db.DateTime(3)
+  version         Int       @default(1)
+  updatedAt       DateTime  @db.DateTime(3)
+  user            User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([cohort, userId])
+  @@index([cohort, removedAt])
+  @@index([userId])
+  @@map("notification_cohort_members")
+}
+
+enum MonitorLevel {
+  OK
+  INFO
+  WARNING
+  CRITICAL
+  UNKNOWN
+}
+
+/// Latest result of each FLOW monitor check (AUD-004), one row per check.
+model MonitorCheck {
+  name       String       @id @db.VarChar(40)
+  level      MonitorLevel
+  /// Sanitized one-line observation (no personal data, no LINE identifiers, no secrets).
+  detail     String       @db.VarChar(200)
+  observedAt DateTime     @db.DateTime(3)
+  /// When the level last changed.
+  changedAt  DateTime     @db.DateTime(3)
+
+  @@map("monitor_checks")
+}
+
+enum IncidentStatus {
+  OPEN
+  RESOLVED
+}
+
+/// A WARNING or CRITICAL monitor condition. One OPEN incident per check (deduplicated); a CRITICAL
+/// one applies EMERGENCY_STOP once (`contained`). Resolving never resumes sending.
+model MonitorIncident {
+  id          String         @id @db.Char(36)
+  checkName   String         @db.VarChar(40)
+  level       MonitorLevel
+  status      IncidentStatus @default(OPEN)
+  detail      String         @db.VarChar(200)
+  openedAt    DateTime       @db.DateTime(3)
+  lastSeenAt  DateTime       @db.DateTime(3)
+  occurrences Int            @default(1)
+  contained   Boolean        @default(false)
+  alertedAt   DateTime?      @db.DateTime(3)
+  resolvedAt  DateTime?      @db.DateTime(3)
+
+  @@index([status, openedAt])
+  @@index([checkName, status])
+  @@map("monitor_incidents")
 }
 
 enum FriendshipStatus {

@@ -25,6 +25,13 @@ const ALLOWED_META_KEYS = new Set([
   'visibility',
   'fields',
   'version',
+  // EP05 PRODUCTION approval, beta cohort and monitor evidence (never personal data)
+  'label',
+  'budget',
+  'until',
+  'cohort',
+  'check',
+  'level',
 ]);
 
 export function sanitizeMeta(

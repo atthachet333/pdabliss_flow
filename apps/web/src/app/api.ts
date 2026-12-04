@@ -10,6 +10,8 @@ import type {
   HealthDto,
   MemberColorId,
   NotificationOverviewDto,
+  CohortDto,
+  MonitorStatusDto,
   NotificationControlDto,
   DeliveryListDto,
   NotificationPlanDto,
@@ -378,6 +380,13 @@ export class FlowApp {
     });
   deliveries = (p: { status?: string; from?: string; to?: string; offset?: number } = {}) =>
     this.c.request<DeliveryListDto>(`/admin/notifications/deliveries${qs({ ...p, limit: 50 })}`);
+  /** EP05 internal beta cohort (owner; changes need a recent LINE login). */
+  betaCohort = (label?: string) =>
+    this.c.request<CohortDto>(`/admin/notifications/cohort${qs(label ? { label } : {})}`);
+  changeBetaCohort = (body: { action: 'add' | 'remove'; label: string; userId: string }) =>
+    this.c.request<CohortDto>('/admin/notifications/cohort', { method: 'POST', body });
+  /** EP05 FLOW monitor status (written by the scheduled monitor). */
+  monitorStatus = () => this.c.request<MonitorStatusDto>('/admin/monitor');
   notificationPlan = (hours = 24) =>
     this.c.request<NotificationPlanDto>(`/admin/notifications/plan${qs({ hours })}`);
   rejectDestination = (id: string) =>

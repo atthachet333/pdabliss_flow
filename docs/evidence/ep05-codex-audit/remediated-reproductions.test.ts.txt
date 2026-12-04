@@ -1,0 +1,116 @@
+// EP05 audit remediation: the three Codex reproductions with the SAFE expectations from the audit
+// ("Required regression test"). Same scenarios and fixtures as uncertain-batch.test.ts. Runs
+// unchanged against af5336d (expected: 3 failures) and the remediation (expected: 3 passes).
+// Cohort enrolment is applied only where the store supports it (it does not exist in af5336d,
+// where PRODUCTION sends to every authorized private chat anyway).
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { MemoryStore } from '../../apps/api/src/store/memory.js';
+import { world } from '../../apps/api/tests/support/ep03.js';
+
+type W = Awaited<ReturnType<typeof world>>;
+async function enrol(w: W, cohort: string) {
+  const s = w.s as unknown as { insertCohortMember?: (row: unknown) => Promise<void> };
+  if (typeof s.insertCohortMember !== 'function') return;
+  const now = new Date(w.h.clock.t);
+  await s.insertCohortMember({
+    id: randomUUID(),
+    cohort,
+    userId: w.alice.id,
+    addedByUserId: w.owner.id,
+    addedAt: now,
+    removedByUserId: null,
+    removedAt: null,
+    version: 1,
+    updatedAt: now,
+  });
+}
+
+test('AUD-002 A: the first DELIVERY_UNCERTAIN stops the claimed batch (provider calls stay 1)', async () => {
+  const w = await world(async () => new MemoryStore());
+  await enrol(w, 'internal-beta');
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  await w.create(w.a, { title: 'synthetic-1', reminders: reminder });
+  await w.create(w.a, { title: 'synthetic-2', reminders: reminder });
+  await w.create(w.a, { title: 'synthetic-3', reminders: reminder });
+
+  w.at('2026-11-27T02:00:00.000Z');
+  w.pusher.script.push(
+    { kind: 'retryable', status: null, reason: 'provider-network', sent: true, retryAfterMs: null },
+    { kind: 'accepted', requestId: 'accepted-2', duplicate: false },
+    { kind: 'accepted', requestId: 'accepted-3', duplicate: false },
+  );
+  const engine = w.engine('PRODUCTION', {
+    retry: { baseMs: 15_000, maxMs: 120_000, maxAttempts: 1, jitter: 0 },
+  });
+  assert.equal(await engine.refreshQuota(), 'ok');
+
+  const result = await engine.tick({ forceReconcile: true });
+  assert.equal(result.outcomes.DELIVERY_UNCERTAIN, 1);
+  assert.equal(result.outcomes.ACCEPTED ?? 0, 0);
+  assert.equal(w.pusher.calls.length, 1);
+  assert.equal((await w.s.getControl())?.state, 'EMERGENCY_STOP');
+});
+
+test('AUD-002 B: 2+1 failures across ticks trip an audited EMERGENCY_STOP before a fourth call', async () => {
+  const w = await world(async () => new MemoryStore());
+  await enrol(w, 'internal-beta');
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  for (let i = 1; i <= 4; i += 1)
+    await w.create(w.a, { title: `synthetic-${i}`, reminders: reminder });
+
+  w.at('2026-11-27T02:00:00.000Z');
+  for (let i = 0; i < 4; i += 1)
+    w.pusher.script.push({ kind: 'rejected', status: 400, reason: 'provider-rejected' });
+  const engine = w.engine('PRODUCTION', { batchSize: 2 });
+  assert.equal(await engine.refreshQuota(), 'ok');
+
+  const first = await engine.tick({ forceReconcile: true });
+  assert.equal(first.outcomes.FAILED, 2);
+  assert.equal((await w.s.getControl())?.state, 'RUNNING');
+  await engine.tick({ forceReconcile: true });
+  assert.equal(w.pusher.calls.length, 3);
+  assert.equal((await w.s.getControl())?.state, 'EMERGENCY_STOP');
+  const audits = await w.s.listAudit({ resourceTypes: ['notification_control'], limit: 20 });
+  assert.ok(JSON.stringify(audits).includes('circuit-breaker'));
+});
+
+test('AUD-001: changing the approval label does not reset the monthly FLOW budget', async () => {
+  const w = await world(async () => new MemoryStore());
+  await enrol(w, 'beta-a');
+  await enrol(w, 'beta-b');
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  await w.create(w.a, { title: 'synthetic-1', reminders: reminder });
+  await w.create(w.a, { title: 'synthetic-2', reminders: reminder });
+  w.at('2026-11-27T02:00:00.000Z');
+  const limits = {
+    until: new Date(Date.UTC(2026, 11, 31)),
+    monthlyBudget: 1,
+    safetyReserve: 30,
+    hourlyLimit: 20,
+    dailyLimit: 60,
+  };
+  const first = w.engine('PRODUCTION', { batchSize: 1, production: { label: 'beta-a', ...limits } });
+  assert.equal(await first.refreshQuota(), 'ok');
+  await first.tick({ forceReconcile: true });
+  assert.equal(w.pusher.calls.length, 1);
+
+  const second = w.engine('PRODUCTION', { batchSize: 1, production: { label: 'beta-b', ...limits } });
+  assert.equal(await second.refreshQuota(), 'ok');
+  await second.tick({ forceReconcile: true });
+
+  assert.equal(w.pusher.calls.length, 1);
+  assert.equal((await w.s.getQuotaMonth('2026-11'))?.committedTotal, 1);
+});
+
+test('AUD-003: an ACTIVE user outside the owner-approved cohort receives nothing', async () => {
+  const w = await world(async () => new MemoryStore());
+  const reminder = [{ kind: 'RELATIVE', offsetMinutes: 60, enabled: true }];
+  await w.create(w.a, { title: 'synthetic-1', reminders: reminder });
+  w.at('2026-11-27T02:00:00.000Z');
+  const engine = w.engine('PRODUCTION');
+  assert.equal(await engine.refreshQuota(), 'ok');
+  await engine.tick({ forceReconcile: true });
+  assert.equal(w.pusher.calls.length, 0);
+});

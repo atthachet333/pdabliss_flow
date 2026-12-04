@@ -24,6 +24,8 @@ import {
   deliveryIdentity,
   nextRetryAt,
   type OutboundMode,
+  PRODUCTION_BREAKERS,
+  PRODUCTION_LIMITS,
   quotaMonthKey,
   REMINDER_STALE_AFTER_MS,
   RETRY_KEY_VALIDITY_MS,
@@ -36,6 +38,7 @@ import type { Clock } from '../core/context.js';
 import type { LineMessagingReader } from '../line/messaging.js';
 import type { LinePusher, PushOutcome } from '../line/outbound.js';
 import type {
+  CohortMemberRow,
   ControlRow,
   DeliveryPatch,
   DeliveryRow,
@@ -106,11 +109,17 @@ export interface LiveTestConfig {
 }
 
 /**
- * EP05 PRODUCTION sending policy (owner-approved, target-bound). Every authorized PRIVATE chat is
- * eligible (the normal send-time authorization decides); groups are never sent in this version.
- * The monthly budget is counted in the database per quota month (session `<label>-<YYYY-MM>`), so
- * it holds across retries, restarts and several workers. The hourly and daily limits are circuit
- * breakers: reaching one stops the send and sets EMERGENCY_STOP (owner review before resume).
+ * EP05 PRODUCTION sending policy (owner-approved, target-bound).
+ *  - Recipients: only an ACTIVE member of the owner-approved beta cohort named by `label`
+ *    (notification_cohort_members), rechecked under a row lock right before transport, on top of
+ *    the normal send-time authorization. No cohort → nothing is sent. Groups are never sent.
+ *  - Monthly budget: FLOW's quota-month ledger (committed + reserved, every mode and label), read
+ *    under its row lock. A new label, a renewed approval, a restart or another worker shares the
+ *    same count; a lower budget never adds capacity. `liveSession` `<label>-<YYYY-MM>` is audit
+ *    metadata only.
+ *  - Circuit breakers (durable, counted from delivery rows since the owner's last resume): the
+ *    hourly/daily limit, any DELIVERY_UNCERTAIN, or PRODUCTION_BREAKERS.failedTrip FAILED within
+ *    the window set EMERGENCY_STOP at once and stop the current batch.
  */
 export interface ProductionConfig {
   /** Approval label [a-z0-9-]{3,24}; stored on deliveries as `<label>-<YYYY-MM>`. */
@@ -132,8 +141,6 @@ const RATE_COUNTED: DeliveryStatus[] = [
   'RETRY_PENDING',
   'FAILED',
 ];
-/** In PRODUCTION these tick outcomes stop all sending until the owner has reviewed them. */
-const PRODUCTION_FAILED_TRIP = 3;
 
 export interface EngineConfig {
   workerId: string;
@@ -226,11 +233,49 @@ export async function readControl(store: Store, now: Date): Promise<ControlRow> 
   return (await store.getControl()) ?? (await store.ensureControl(defaultControl(now)));
 }
 
+/**
+ * Automatic containment (circuit breaker or the FLOW monitor): sets the persistent control to
+ * EMERGENCY_STOP with an audit entry. Never resumes; the Owner Console resume needs an explicit
+ * review. False when it was already stopped (or the row kept changing).
+ */
+export async function setEmergencyStop(
+  store: Store,
+  now: Date,
+  reason: string,
+  kind: 'circuit-breaker' | 'monitor',
+): Promise<boolean> {
+  const label = kind === 'monitor' ? 'FLOW monitor' : 'Circuit breaker';
+  for (let i = 0; i < 3; i++) {
+    const c = await readControl(store, now);
+    if (c.state === 'EMERGENCY_STOP') return false;
+    const updated = await store.updateControl(c.version, {
+      state: 'EMERGENCY_STOP',
+      reason: `${label}: ${reason}`.slice(0, 200),
+      changedByUserId: null,
+      changedAt: now,
+      updatedAt: now,
+    });
+    if (!updated) continue;
+    await audit(store, {
+      actorUserId: null,
+      action: 'notification.control.emergency_stop',
+      resourceType: 'notification_control',
+      resourceId: updated.id,
+      meta: { status: updated.state, kind, reason },
+      at: now,
+    });
+    return true;
+  }
+  return false;
+}
+
 const silent: EngineLog = { info: () => undefined, warn: () => undefined };
 
 export class NotificationEngine {
   private readonly log: EngineLog;
   private lastReconcile = 0;
+  /** Set when this engine trips (or sees) a stop: the current batch dispatches nothing more. */
+  private halted = false;
   private materializeCursor: { fireAt: Date; id: string } | undefined;
   lastProviderSuccessAt: Date | null = null;
   lastReconcileAt: Date | null = null;
@@ -277,30 +322,67 @@ export class NotificationEngine {
    * Console resume requires an explicit review of an emergency stop.
    */
   async tripEmergencyStop(reason: string): Promise<boolean> {
-    const now = this.now();
-    for (let i = 0; i < 3; i++) {
-      const c = await readControl(this.store, now);
-      if (c.state === 'EMERGENCY_STOP') return false;
-      const updated = await this.store.updateControl(c.version, {
-        state: 'EMERGENCY_STOP',
-        reason: `Circuit breaker: ${reason}`.slice(0, 200),
-        changedByUserId: null,
-        changedAt: now,
-        updatedAt: now,
-      });
-      if (!updated) continue;
-      await audit(this.store, {
-        actorUserId: null,
-        action: 'notification.control.emergency_stop',
-        resourceType: 'notification_control',
-        resourceId: updated.id,
-        meta: { status: updated.state, kind: 'circuit-breaker', reason },
-        at: now,
-      });
-      this.log.warn({ reason }, 'circuit breaker: EMERGENCY_STOP');
-      return true;
-    }
-    return false;
+    // Local fail-closed first: whatever happens to the database write, this engine stops now.
+    this.halted = true;
+    const tripped = await setEmergencyStop(this.store, this.now(), reason, 'circuit-breaker');
+    if (tripped) this.log.warn({ reason }, 'circuit breaker: EMERGENCY_STOP');
+    return tripped;
+  }
+
+  /**
+   * Durable breaker evaluation (AUD-002). Counts come from delivery rows, so they survive tick
+   * boundaries, restarts, other workers and approval label changes; the owner's last control
+   * change (the reviewed resume) starts a new count. Returns the trip reason, if any.
+   */
+  async breakerReason(now = this.now()): Promise<string | null> {
+    if (this.config.mode !== 'PRODUCTION') return null;
+    const c = await readControl(this.store, now);
+    if (c.state === 'EMERGENCY_STOP') return null;
+    const resumedAt = c.changedAt ?? new Date(0);
+    if (
+      (await this.store.countSendOutcomes({ statuses: ['DELIVERY_UNCERTAIN'], since: resumedAt })) >
+      0
+    )
+      return 'delivery state uncertain';
+    const windowStart = new Date(now.getTime() - PRODUCTION_BREAKERS.failedWindowMs);
+    const failed = await this.store.countSendOutcomes({
+      statuses: ['FAILED'],
+      since: windowStart > resumedAt ? windowStart : resumedAt,
+    });
+    return failed >= PRODUCTION_BREAKERS.failedTrip ? 'repeated delivery failures' : null;
+  }
+
+  /** Trips EMERGENCY_STOP when a durable breaker condition holds. True when sending must stop. */
+  private async enforceBreakers(): Promise<boolean> {
+    const reason = await this.breakerReason();
+    if (!reason) return false;
+    await this.tripEmergencyStop(reason);
+    return true;
+  }
+
+  /**
+   * AUD-003: PRODUCTION sends only to an ACTIVE member of the owner-approved cohort of this
+   * approval label. Returns a refusal reason, or null when the recipient is a member.
+   * Pre-check (before the quota reservation): plain reads. The send transaction instead passes
+   * the membership row it locked together with the other authorization rows, BEFORE its first
+   * consistent read (MariaDB snapshot rule: a later locking read of a row changed since the
+   * snapshot fails with ER_CHECKREAD), so a concurrent owner removal is serialized: either it
+   * commits first and the push is refused, or it waits until transport has been initiated.
+   */
+  private async cohortRefusal(
+    store: Store,
+    ctx: EligibleContext,
+    locked?: { member: CohortMemberRow | null },
+  ): Promise<'not-in-beta-cohort' | 'beta-cohort-over-limit' | null> {
+    const p = this.config.production;
+    if (!p || ctx.destination.kind !== 'PRIVATE_USER' || !ctx.recipient)
+      return 'not-in-beta-cohort';
+    const member = locked ? locked.member : await store.getCohortMember(p.label, ctx.recipient.id);
+    if (!member || member.removedAt !== null || member.userId !== ctx.recipient.id)
+      return 'not-in-beta-cohort';
+    if ((await store.countActiveCohortMembers(p.label)) > PRODUCTION_LIMITS.maxCohort)
+      return 'beta-cohort-over-limit';
+    return null;
   }
 
   private get store() {
@@ -350,6 +432,13 @@ export class NotificationEngine {
       this.lastReconcileAt = now;
     }
     if (control.state !== 'RUNNING' || opts.stopping?.()) return r;
+    this.halted = false;
+    // Durable breakers first: uncertainty or failures recorded by an earlier tick, another worker
+    // or a crashed process stop sending before anything new is claimed.
+    if (await this.enforceBreakers()) {
+      r.control = 'EMERGENCY_STOP';
+      return r;
+    }
     const claimBounds = this.dispatchBounds(this.now());
     if (
       !claimBounds ||
@@ -363,25 +452,27 @@ export class NotificationEngine {
       leaseUntil: new Date(now.getTime() + this.config.leaseMs),
     });
     r.claimed = claimed.length;
+    const production = this.config.mode === 'PRODUCTION';
+    let backoff = false;
     for (const d of claimed) {
-      if (opts.stopping?.()) {
-        // Graceful shutdown: hand unstarted claims back immediately.
+      if (opts.stopping?.() || this.halted || backoff) {
+        // Graceful shutdown, containment or provider back-off: hand unstarted claims back
+        // immediately (they stay queued, keep their retry key and expire normally if held).
         await this.release(d);
         outcomes.released = (outcomes.released ?? 0) + 1;
         continue;
       }
       const s = await this.dispatch(d, opts.stopping);
       outcomes[s] = (outcomes[s] ?? 0) + 1;
+      if (!production) continue;
+      // AUD-002: contain at once. The first uncertain outcome or the failure threshold stops the
+      // batch before any further provider request; a retryable provider error backs off.
+      if (s === 'DELIVERY_UNCERTAIN') await this.tripEmergencyStop('delivery state uncertain');
+      else if (s === 'FAILED') await this.enforceBreakers();
+      else if (s === 'RETRY_PENDING') backoff = true;
     }
-    if (
-      this.config.mode === 'PRODUCTION' &&
-      ((outcomes.DELIVERY_UNCERTAIN ?? 0) > 0 || (outcomes.FAILED ?? 0) >= PRODUCTION_FAILED_TRIP)
-    ) {
-      await this.tripEmergencyStop(
-        outcomes.DELIVERY_UNCERTAIN ? 'delivery state uncertain' : 'repeated delivery failures',
-      );
-      r.control = 'EMERGENCY_STOP';
-    }
+    if (production && !this.halted) await this.enforceBreakers();
+    if (this.halted) r.control = 'EMERGENCY_STOP';
     return r;
   }
 
@@ -628,7 +719,7 @@ export class NotificationEngine {
     const now = this.now();
     const control = await readControl(this.store, now);
     const bounds = this.dispatchBounds(now);
-    if (control.state !== 'RUNNING' || !bounds || stopping?.()) {
+    if (control.state !== 'RUNNING' || !bounds || stopping?.() || this.halted) {
       await this.release(d);
       return 'released';
     }
@@ -711,6 +802,19 @@ export class NotificationEngine {
         reasonCode: 'group-cost-unknown',
         mode,
       });
+    if (live.production) {
+      const refusal = await this.cohortRefusal(this.store, ctx);
+      if (refusal) {
+        const status = await this.finish(d, ['CLAIMED'], notSent, {
+          ...kindFix,
+          reasonCode: refusal,
+          mode,
+        });
+        if (refusal === 'beta-cohort-over-limit')
+          await this.tripEmergencyStop('beta cohort exceeds the approved size');
+        return status;
+      }
+    }
 
     // Reserve quota and move to SENDING atomically (month row lock serializes all workers).
     const month = unambiguousQuotaMonth(bounds.earliest, bounds.latest);
@@ -739,19 +843,22 @@ export class NotificationEngine {
       if (gate?.state !== 'RUNNING' || gate.version !== control.version)
         return { ok: false as const, reason: 'control-changed' as const };
       const m = await tx.lockQuotaMonth(month, now);
-      const used = await tx.sumLiveSessionCost(
-        session,
-        live.countEveryAttempt ? [...DELIVERY_STATUSES] : LIVE_COUNTED,
-        d.id,
-      );
-      if (used + (cost as number) > live.cap)
-        return {
-          ok: false as const,
-          reason: live.production
-            ? ('production-budget-reached' as const)
-            : ('live-test-cap-reached' as const),
-        };
       const p = this.config.production;
+      if (live.production && p) {
+        // AUD-001: one label-independent monthly count — FLOW's ledger for this quota month
+        // (every commitment, uncertain ones included, plus in-flight reservations), under the
+        // row lock that serializes every worker. A possibly-sent retry adds nothing new.
+        if (m.committedTotal + m.reserved + reservationCost > p.monthlyBudget)
+          return { ok: false as const, reason: 'production-budget-reached' as const };
+      } else {
+        const used = await tx.sumLiveSessionCost(
+          session,
+          live.countEveryAttempt ? [...DELIVERY_STATUSES] : LIVE_COUNTED,
+          d.id,
+        );
+        if (used + (cost as number) > live.cap)
+          return { ok: false as const, reason: 'live-test-cap-reached' as const };
+      }
       if (live.production && p) {
         const hour = await tx.sumDeliveryCost({
           statuses: RATE_COUNTED,
@@ -840,6 +947,17 @@ export class NotificationEngine {
         const users = new Set([ctx.bundle.appointment.createdByUserId]);
         if (ctx.recipient) users.add(ctx.recipient.id);
         for (const id of [...users].sort()) await tx.getUser(id, true);
+        // AUD-003: lock the recipient's cohort membership with the other authorization rows.
+        const cohortLock =
+          live.production && this.config.production && ctx.recipient
+            ? {
+                member: await tx.getCohortMember(
+                  this.config.production.label,
+                  ctx.recipient.id,
+                  true,
+                ),
+              }
+            : undefined;
         const ledger = await tx.lockQuotaMonth(month, this.now());
         await tx.lockDeliveryContext(d.appointmentId, ctx.workspace.id, d.destinationId);
         const current = await tx.getDelivery(d.id, true);
@@ -862,6 +980,14 @@ export class NotificationEngine {
         ) {
           eligibilityFailure = { status: 'SUPPRESSED', reason: 'authorization-changed' };
           return;
+        }
+        if (live.production) {
+          // Cohort membership under its row lock, immediately before transport (AUD-003).
+          const refusal = await this.cohortRefusal(tx, latest.ctx, cohortLock ?? { member: null });
+          if (refusal) {
+            eligibilityFailure = { status: 'SUPPRESSED', reason: refusal };
+            return;
+          }
         }
         const final = this.dispatchBounds(this.now());
         if (
@@ -904,6 +1030,8 @@ export class NotificationEngine {
       if (!push) throw error;
     }
     if (!push) {
+      if (eligibilityFailure?.reason === 'beta-cohort-over-limit')
+        await this.tripEmergencyStop('beta cohort exceeds the approved size');
       return retryWriteConflict(this.store, async (tx) => {
         const m = await this.lockFor(tx, sending, this.now());
         const current = await tx.getDelivery(d.id, true);

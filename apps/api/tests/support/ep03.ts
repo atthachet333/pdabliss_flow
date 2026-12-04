@@ -4,6 +4,7 @@
  * records calls (automated tests never contact LINE).
  */
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { describe, it } from 'node:test';
 import type { DeliveryStatus } from '@flow/shared';
 import {
@@ -168,6 +169,21 @@ export async function world(makeStore: StoreFactory) {
   const at = (iso: string) => {
     h.clock.t = Date.parse(iso);
   };
+  /** EP05 AUD-003: the owner adds a user to the beta cohort of a PRODUCTION approval label. */
+  const enrol = async (user: { id: string }, cohort = 'internal-beta', store: Store = s) => {
+    const now = new Date(h.clock.t);
+    await store.insertCohortMember({
+      id: randomUUID(),
+      cohort,
+      userId: user.id,
+      addedByUserId: owner.id,
+      addedAt: now,
+      removedByUserId: null,
+      removedAt: null,
+      version: 1,
+      updatedAt: now,
+    });
+  };
   return {
     h,
     s,
@@ -186,6 +202,7 @@ export async function world(makeStore: StoreFactory) {
     create,
     deliveries,
     at,
+    enrol,
   };
 }
 
@@ -1285,9 +1302,11 @@ export function defineEp03(
 }
 
 /**
- * EP05 PRODUCTION sending policy: no allow-list (normal authorization decides), private chats
- * only, monthly FLOW budget per quota month, LINE quota reserve, approval expiry, and circuit
- * breakers that set EMERGENCY_STOP (hourly/daily limit, uncertain state, repeated failures).
+ * EP05 PRODUCTION sending policy: owner-approved beta cohort (plus the normal authorization),
+ * private chats only, label-independent monthly FLOW budget (quota-month ledger), LINE quota
+ * reserve, approval expiry, and durable circuit breakers that set EMERGENCY_STOP (hourly/daily
+ * limit, uncertain state, repeated failures). The AUD-001..003 regressions are in
+ * tests/support/ep05-remediation.ts.
  */
 function defineEp05Production(name: string, makeStore: StoreFactory) {
   type W = Awaited<ReturnType<typeof world>>;
@@ -1312,8 +1331,9 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
   const control = async (w: W) => (await w.s.getControl())?.state ?? 'RUNNING';
 
   describe(`EP05 PRODUCTION sending policy (${name})`, () => {
-    it('sends an authorized private reminder once, without an allow-list, under the monthly session', async () => {
+    it('sends an authorized private reminder of a cohort member once (no allow-list), monthly session label as metadata', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const appt = await w.create(w.a);
       const e = prod(w);
       w.at(PREV_DAY);
@@ -1333,6 +1353,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('never sends to a group destination, whatever the engine dependencies say', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const appt = await w.create(w.a, {
         workspaceId: w.company.id,
         visibility: 'WORKSPACE',
@@ -1350,6 +1371,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('the monthly FLOW budget is enforced from the database', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const appt = await w.create(w.a);
       w.at(PREV_DAY);
       await prod(w, { monthlyBudget: 1, dailyLimit: 1, hourlyLimit: 1 }).refreshQuota();
@@ -1368,6 +1390,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('the hourly limit trips EMERGENCY_STOP (audited) and nothing further is sent', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const a1 = await w.create(w.a);
       const a2 = await w.create(w.a);
       w.at(PREV_DAY);
@@ -1395,6 +1418,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('repeated delivery failures trip EMERGENCY_STOP', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       for (let i = 0; i < 3; i++) await w.create(w.a);
       for (let i = 0; i < 3; i++)
         w.pusher.script.push({ kind: 'rejected', status: 400, reason: 'provider-rejected' });
@@ -1409,6 +1433,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('an expired approval sends nothing; the LINE quota reserve is never spent', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const appt = await w.create(w.a);
       w.at(PREV_DAY);
       const expired = prod(w, { until: new Date(Date.parse(PREV_DAY) - MIN) });
@@ -1430,6 +1455,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('a retry that may already have reached LINE stays DELIVERY_UNCERTAIN after the approval expires', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const appt = await w.create(w.a);
       w.pusher.script.push({
         kind: 'retryable',
@@ -1459,6 +1485,7 @@ function defineEp05Production(name: string, makeStore: StoreFactory) {
 
     it('EMERGENCY_STOP set by the owner blocks PRODUCTION sending', async () => {
       const w = await world(makeStore);
+      await w.enrol(w.alice);
       const appt = await w.create(w.a);
       const e = prod(w);
       assert.equal(await e.tripEmergencyStop('test'), true);

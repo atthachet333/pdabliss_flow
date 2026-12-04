@@ -562,9 +562,9 @@ foreach ($s in $Step) {
         Write-FlowJournal 'worker-production' 'BLOCKED' $Target @{ releaseId = $manifest.releaseId; label = $Label; failed = @($results | Where-Object status -eq 'FAIL' | ForEach-Object { $_.check }) }
         throw 'PRODUCTION refused before any change (see FAIL lines).'
       }
-      $pf = Invoke-FlowAdminJson @('production-preflight', '--budget', "$MonthlyBudget", '--reserve', "$SafetyReserve")
+      $pf = Invoke-FlowAdminJson @('production-preflight', '--budget', "$MonthlyBudget", '--reserve', "$SafetyReserve", '--label', $Label)
       $j = $pf.json
-      $pfText = if ($j) { "control=$($j.control) privateActive=$($j.destinations.privateActive) groupActive=$($j.destinations.groupActive) inFlight=$($j.deliveries.inFlight) LINE=$($j.line.used)/$($j.line.limit) forecast7d=$($j.forecast.privateMessages) busiestDay=$($j.forecast.busiestDay) problems=[$($j.problems -join '; ')] warnings=[$($j.warnings -join '; ')]" } else { "exit $($pf.code)" }
+      $pfText = if ($j) { "control=$($j.control) privateActive=$($j.destinations.privateActive) groupActive=$($j.destinations.groupActive) inFlight=$($j.deliveries.inFlight) LINE=$($j.line.used)/$($j.line.limit) monthUsed=$($j.monthUsed) cohort=$($j.cohort) forecast7d=$($j.forecast.privateMessages) busiestDay=$($j.forecast.busiestDay) problems=[$($j.problems -join '; ')] warnings=[$($j.warnings -join '; ')]" } else { "exit $($pf.code)" }
       Add-Check 'production preflight (database + LINE)' ($pf.code -eq 0 -and $j -and $j.ok) $pfText 'all gates pass'
       if (-not ($pf.code -eq 0 -and $j -and $j.ok)) {
         Write-FlowJournal 'worker-production' 'BLOCKED' $Target @{ releaseId = $manifest.releaseId; label = $Label; problems = $(if ($j) { $j.problems } else { @("exit $($pf.code)") }) }

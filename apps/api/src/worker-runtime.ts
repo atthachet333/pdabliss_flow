@@ -17,6 +17,7 @@ import { createLinePushClient } from './line/outbound.js';
 import { DispatchClock } from './notifications/clock-health.js';
 import { AppointmentService } from './domain/appointments.js';
 import { SeriesService } from './domain/series.js';
+import { audit } from './domain/audit.js';
 import {
   DEFAULT_ENGINE_CONFIG,
   type EngineLog,
@@ -117,6 +118,28 @@ export async function createWorkerRuntime(
     await store.close().catch(() => undefined);
     throw new Error('PRODUCTION sending is only allowed on the production deployment target');
   }
+  // AUD-003: the approval's cohort is read at start (logged, shown in the heartbeat) and
+  // rechecked by the engine before every push. An empty cohort sends nothing (default deny).
+  let cohortSize: number | null = null;
+  if (settings.mode === 'PRODUCTION' && settings.production) {
+    const p = settings.production;
+    cohortSize = await store.countActiveCohortMembers(p.label);
+    await audit(store, {
+      actorUserId: null,
+      action: 'notification.production.started',
+      resourceType: 'notification_control',
+      meta: {
+        label: p.label,
+        budget: p.monthlyBudget,
+        until: p.until.toISOString(),
+        cohort: cohortSize,
+        kind: 'worker',
+      },
+      at: new Date(),
+    });
+    if (cohortSize === 0)
+      log.warn({ label: p.label }, 'PRODUCTION cohort is empty: nothing will be sent');
+  }
   if (opened.target.kind === 'deployment' && settings.mode === 'LIVE_TEST' && settings.liveTest) {
     try {
       await assertCanaryDestinations(store, settings.liveTest.allowList);
@@ -199,7 +222,7 @@ export async function createWorkerRuntime(
       liveTestCap: settings.liveTest?.cap ?? settings.production?.monthlyBudget ?? null,
       liveTestUntil: settings.liveTest?.until ?? settings.production?.until ?? null,
       liveSession: settings.liveTest?.session ?? settings.production?.label ?? null,
-      allowListSize: settings.liveTest?.allowList.size ?? null,
+      allowListSize: settings.liveTest?.allowList.size ?? cohortSize,
       clockStatus: sends ? health.status : null,
       clockCheckedAt: health.checkedAt,
       clockOffsetMs:

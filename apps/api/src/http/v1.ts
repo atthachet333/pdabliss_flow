@@ -802,6 +802,41 @@ export function registerV1Routes(app: FastifyInstance, deps: V1Deps): void {
         );
       });
 
+      // ───────── EP05 internal beta cohort (owner + recent LINE login for changes, audited)
+      v1.get('/admin/notifications/cohort', async (request, reply) => {
+        const { actor } = await operations(request);
+        const q = parse(z.object({ label: z.string().max(24).optional() }), request.query);
+        return ok(reply, await deps.operations.cohort.view(actor, q.label));
+      });
+
+      v1.post('/admin/notifications/cohort', async (request, reply) => {
+        const a = await operations(request);
+        requireRecentAuth(a, deps.clock());
+        const body = parse(
+          z
+            .object({
+              action: z.enum(['add', 'remove']),
+              label: z.string().max(24),
+              userId: z.string(),
+            })
+            .strict(),
+          request.body,
+        );
+        const userId = assertUuid(body.userId);
+        return ok(
+          reply,
+          body.action === 'add'
+            ? await deps.operations.cohort.add(a.actor, body.label, userId)
+            : await deps.operations.cohort.remove(a.actor, body.label, userId),
+        );
+      });
+
+      // ───────── EP05 FLOW monitor status (written by the scheduled monitor; read-only here)
+      v1.get('/admin/monitor', async (request, reply) => {
+        const { actor } = await operations(request);
+        return ok(reply, await deps.operations.monitor.status(actor));
+      });
+
       v1.get('/admin/notifications/plan', async (request, reply) => {
         const { actor } = await operations(request);
         const q = parse(

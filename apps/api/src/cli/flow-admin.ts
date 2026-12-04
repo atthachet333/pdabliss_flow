@@ -9,6 +9,9 @@
  *   npm run admin -- bootstrap-owner <user-uuid> --confirm     (new workstation bootstrap, step 2)
  *   flow-admin canary-preflight --destination <uuid> --session <s> --cap <n> --until <iso>   (EP05, read-only)
  *   flow-admin canary-status --destination <uuid> --session <s> --since <iso> [--line]       (EP05, read-only)
+ *   flow-admin monitor [--facts <host-facts.json>] [--alerts] [--reserve <n>]   (EP05 FLOW monitor:
+ *       writes check rows/incidents, contains CRITICAL with an audited EMERGENCY_STOP; --alerts
+ *       sends owner alerts only when FLOW_MONITOR_ALERTS=owner-approved:monitor-alerts)
  *
  * New-workstation bootstrap (no EP01 access file available): the owner opens FLOW from LINE
  * once — LINE verifies the identity server-side and FLOW records a NEW account. Within 30
@@ -34,6 +37,10 @@ import { openRuntimeStore, RuntimeStartError } from '../deployment/runtime.js';
 import { audit } from '../domain/audit.js';
 import { importOwner } from '../domain/identity.js';
 import { createLineMessagingReader } from '../line/messaging.js';
+import { createLinePushClient } from '../line/outbound.js';
+import { MONITOR_ALERT_APPROVAL, sendOwnerAlerts } from '../ops/alerts.js';
+import { type HostFacts, runMonitor } from '../ops/monitor.js';
+import { readFileSync } from 'node:fs';
 import { defaultControl } from '../notifications/engine.js';
 import type { PrismaStore } from '../store/prisma.js';
 
@@ -351,13 +358,63 @@ async function main(): Promise<number> {
         }
         const token = env.LINE_CHANNEL_ACCESS_TOKEN || null;
         const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
+        const li = args.indexOf('--label');
+        const label = li >= 0 ? (args[li + 1] ?? '') : undefined;
+        if (label !== undefined && !/^[a-z0-9-]{3,24}$/.test(label)) {
+          console.error('production-preflight: --label must match [a-z0-9-]{3,24}');
+          return 2;
+        }
         const r = await productionPreflight(store, reader, {
           now: new Date(),
           monthlyBudget,
           safetyReserve,
+          ...(label ? { label } : {}),
         });
         console.log(JSON.stringify({ ...r, at: new Date().toISOString() }));
         return r.ok ? 0 : 3;
+      }
+      case 'monitor': {
+        // EP05 FLOW monitor (scheduled task). JSON on one line. Exit 0 = healthy/info,
+        // 2 = warning or critical recorded (and contained), 1 = could not run.
+        const fi = args.indexOf('--facts');
+        let facts: HostFacts = {};
+        if (fi >= 0) {
+          try {
+            facts = JSON.parse(readFileSync(args[fi + 1] ?? '', 'utf8').trimStart()) as HostFacts;
+          } catch {
+            console.error('monitor: host facts file unreadable');
+            return 1;
+          }
+        }
+        const ri = args.indexOf('--reserve');
+        const reserve = ri >= 0 ? Number(args[ri + 1]) : 30;
+        if (!Number.isInteger(reserve) || reserve < 0 || reserve > 150) {
+          console.error('Usage: monitor [--facts <file>] [--alerts] [--reserve 0-150]');
+          return 2;
+        }
+        const token = env.LINE_CHANNEL_ACCESS_TOKEN || null;
+        const reader = token ? createLineMessagingReader({ accessToken: token }) : null;
+        const now = new Date();
+        const r = await runMonitor({ store, reader, now, facts });
+        let external: unknown = { enabled: false, note: 'owner approval required' };
+        if (args.includes('--alerts')) {
+          if (env.FLOW_MONITOR_ALERTS !== MONITOR_ALERT_APPROVAL || !token || !reader)
+            external = { enabled: false, note: 'not approved or no LINE token' };
+          else
+            external = {
+              enabled: true,
+              ...(await sendOwnerAlerts({
+                store,
+                pusher: createLinePushClient({ accessToken: token }),
+                reader,
+                now,
+                alerts: r.alerts,
+                safetyReserve: reserve,
+              })),
+            };
+        }
+        console.log(JSON.stringify({ ok: true, ...r, external }));
+        return r.level === 'WARNING' || r.level === 'CRITICAL' ? 2 : 0;
       }
       case 'production-status': {
         // EP05 internal beta daily check (read-only, counts only). JSON on one line.

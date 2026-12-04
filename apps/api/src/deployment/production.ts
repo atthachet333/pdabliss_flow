@@ -13,6 +13,7 @@
  * group destinations are listed separately because PRODUCTION never sends to groups.
  */
 import type { DeliveryStatus } from '@flow/shared';
+import { PRODUCTION_LIMITS, quotaMonthKey } from '@flow/shared';
 import type { LineMessagingReader } from '../line/messaging.js';
 import type { Store } from '../store/types.js';
 
@@ -24,6 +25,8 @@ export interface ProductionPreflightInput {
   monthlyBudget: number;
   safetyReserve: number;
   horizonDays?: number;
+  /** Approval label: reports its beta cohort (empty → warning, oversize → problem). */
+  label?: string;
 }
 
 export interface ProductionPreflight {
@@ -46,6 +49,10 @@ export interface ProductionPreflight {
     truncated: boolean;
   };
   line: { quotaType: 'limited' | 'none' | null; limit: number | null; used: number | null };
+  /** Active owner-approved participants of `label` (null when no label was given). */
+  cohort: number | null;
+  /** FLOW's month ledger usage the budget is checked against (AUD-001). */
+  monthUsed: number;
 }
 
 export async function productionPreflight(
@@ -59,6 +66,19 @@ export async function productionPreflight(
   const control = await store.getControl();
   if (control?.state !== 'EMERGENCY_STOP')
     problems.push('delivery control must be EMERGENCY_STOP when PRODUCTION starts');
+  const cohort = input.label ? await store.countActiveCohortMembers(input.label) : null;
+  if (cohort === 0)
+    warnings.push(
+      `beta cohort "${input.label}" is empty: nothing is sent until the owner adds participants`,
+    );
+  if (cohort !== null && cohort > PRODUCTION_LIMITS.maxCohort)
+    problems.push(`beta cohort exceeds ${PRODUCTION_LIMITS.maxCohort} participants`);
+  const ledgerNow = await store.getQuotaMonth(quotaMonthKey(input.now));
+  const monthUsed = ledgerNow ? ledgerNow.committedTotal + ledgerNow.reserved : 0;
+  if (monthUsed >= input.monthlyBudget)
+    warnings.push(
+      `FLOW already used ${monthUsed} this month: the budget ${input.monthlyBudget} is reached`,
+    );
 
   const users: Record<string, number> = {};
   for (const u of await store.listUsers({ limit: 1000 }))
@@ -153,6 +173,8 @@ export async function productionPreflight(
       truncated,
     },
     line,
+    cohort,
+    monthUsed,
   };
 }
 
@@ -192,8 +214,9 @@ export async function productionStatus(
   ).filter(
     (a) =>
       a.createdAt >= input.since &&
-      (a.metadata as { kind?: string } | null)?.kind === 'circuit-breaker',
+      ['circuit-breaker', 'monitor'].includes((a.metadata as { kind?: string } | null)?.kind ?? ''),
   ).length;
+  const cohort = await store.countActiveCohortMembers(input.label);
   let line: { limit: number | null; used: number | null } | 'unavailable' | null = null;
   if (reader)
     try {
@@ -206,7 +229,12 @@ export async function productionStatus(
   return {
     control: control ? { state: control.state, version: control.version } : null,
     session,
+    /** Label-scoped cost (audit metadata). The budget is the month ledger (`monthUsed`). */
     sessionCost,
+    /** AUD-001: what the monthly FLOW budget is checked against (every label and mode). */
+    monthUsed: ledger ? ledger.committedTotal + ledger.reserved : 0,
+    /** AUD-003: ACTIVE owner-approved participants of this label. */
+    cohort,
     since: input.since.toISOString(),
     deliveriesSince: sinceCounts,
     uncertainTotal: all.DELIVERY_UNCERTAIN ?? 0,

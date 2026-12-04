@@ -32,6 +32,8 @@ import {
 } from '@flow/shared';
 import { dedupeKey, unambiguousQuotaMonth } from '../notifications/engine.js';
 import { NotificationAdminService, safeReason } from './notifications.js';
+import { CohortAdminService } from './cohort.js';
+import { MonitorAdminService } from './monitor-admin.js';
 import type { Clock } from '../core/context.js';
 import { badRequest } from '../core/context.js';
 import { LineApiError, type LineMessagingReader } from '../line/messaging.js';
@@ -68,6 +70,8 @@ export class OperationsService {
   private readonly startedAt: Date;
   private lastInsight: { at: Date; value: FriendsDto['aggregate'] } | null = null;
   readonly notificationAdmin: NotificationAdminService;
+  readonly cohort: CohortAdminService;
+  readonly monitor: MonitorAdminService;
 
   constructor(
     private readonly store: Store,
@@ -79,6 +83,8 @@ export class OperationsService {
   ) {
     this.startedAt = clock();
     this.notificationAdmin = new NotificationAdminService(store, clock);
+    this.cohort = new CohortAdminService(store, clock);
+    this.monitor = new MonitorAdminService(store, clock);
   }
 
   // ───────────────────────── dashboard

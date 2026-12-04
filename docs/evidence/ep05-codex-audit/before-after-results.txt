@@ -1,0 +1,38 @@
+# EP05 Codex reproductions - before/after (2026-12-04T03:58:38Z)
+## af5336d (original candidate, isolated git worktree)
+✔ PRODUCTION continues the claimed batch after the first DELIVERY_UNCERTAIN
+✔ repeated failures split across ticks never reach the per-tick breaker
+✔ changing the approval label resets the purported monthly FLOW budget
+ℹ tests 3
+ℹ pass 3
+ℹ fail 0
+✖ AUD-002 A: the first DELIVERY_UNCERTAIN stops the claimed batch (provider calls stay 1)
+✖ AUD-002 B: 2+1 failures across ticks trip an audited EMERGENCY_STOP before a fourth call
+✖ AUD-001: changing the approval label does not reset the monthly FLOW budget
+✖ AUD-003: an ACTIVE user outside the owner-approved cohort receives nothing
+ℹ tests 4
+ℹ pass 0
+ℹ fail 4
+✖ failing tests:
+✖ AUD-002 A: the first DELIVERY_UNCERTAIN stops the claimed batch (provider calls stay 1)
+✖ AUD-002 B: 2+1 failures across ticks trip an audited EMERGENCY_STOP before a fourth call
+✖ AUD-001: changing the approval label does not reset the monthly FLOW budget
+✖ AUD-003: an ACTIVE user outside the owner-approved cohort receives nothing
+## remediation working tree
+✖ PRODUCTION continues the claimed batch after the first DELIVERY_UNCERTAIN
+✖ repeated failures split across ticks never reach the per-tick breaker
+✖ changing the approval label resets the purported monthly FLOW budget
+ℹ tests 3
+ℹ pass 0
+ℹ fail 3
+✖ failing tests:
+✖ PRODUCTION continues the claimed batch after the first DELIVERY_UNCERTAIN
+✖ repeated failures split across ticks never reach the per-tick breaker
+✖ changing the approval label resets the purported monthly FLOW budget
+✔ AUD-002 A: the first DELIVERY_UNCERTAIN stops the claimed batch (provider calls stay 1)
+✔ AUD-002 B: 2+1 failures across ticks trip an audited EMERGENCY_STOP before a fourth call
+✔ AUD-001: changing the approval label does not reset the monthly FLOW budget
+✔ AUD-003: an ACTIVE user outside the owner-approved cohort receives nothing
+ℹ tests 4
+ℹ pass 4
+ℹ fail 0
