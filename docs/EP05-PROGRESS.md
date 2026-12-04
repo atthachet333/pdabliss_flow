@@ -572,3 +572,22 @@ Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
 - Beta log (BETA-nn findings, daily checks): to be appended here once the beta starts.
 
 Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
+
+## Session 6 — 2026-12-04 09:30–11:35 +07:00 — Independent audit NO GO; remediation AUD-001 … AUD-004 (not deployed)
+
+- Codex independent audit (`docs/EP05-CODEX-INDEPENDENT-AUDIT.md`, 2026-12-03 23:42): **NO GO** — P1 AUD-001 (monthly budget reset by a new approval label), P1 AUD-002 (uncertain outcome did not stop the claimed batch; failures counted per tick), P1 AUD-003 (PRODUCTION not bound to the beta cohort), P2 AUD-004 (monitoring needs manual polling). Candidate `af5336d` withdrawn (never deployed). Report committed unchanged.
+- Reproduced first: the auditor's `.qa/ep05-audit/uncertain-batch.test.ts` passes 3/3 on the current code (unsafe behaviour confirmed); later re-run on an isolated `git worktree` of `af5336d` with its own `npm ci`.
+- Remediation **`a59e555`** (pushed):
+  - AUD-001: budget checked against the label-independent quota-month ledger (committed + reserved) under its row lock; canary, uncertain and monitor-alert sends count; lower budget never adds capacity.
+  - AUD-002: first DELIVERY_UNCERTAIN → audited EMERGENCY_STOP at once, rest of the batch released (retry keys kept); durable breakers from delivery rows (uncertain since the last resume; ≥ 3 FAILED / 60 min) at tick start, after each outcome, tick end; retryable unknown outcomes back off the batch.
+  - AUD-003: `notification_cohort_members` (owner-approved, default deny, max 5 per approval label, audited, Owner Console card); membership rechecked under its row lock inside the send transaction.
+  - AUD-004: FLOW monitor (`flow-admin monitor`, `scripts/flow-monitor.ps1`, `flow-monitor-report.mjs`, `flow-monitor-task.ps1`): checks + deduplicated incidents in the database, CRITICAL contained by an audited EMERGENCY_STOP (never resumed), Owner Console card, `ALERTS.log` + Windows event, optional owner LINE alert (disabled). Task **not registered** (needs `Approve FLOW monitor task`).
+  - Migration `20261204090000_ep05_beta_safety` (additive: 3 tables, 1 index; inserts nothing).
+- Defect found during the MariaDB run and fixed before commit: the cohort row was first locked after the send transaction's first consistent read → MariaDB ER_CHECKREAD (1020) on a concurrent removal. Now locked with the other authorization rows. (The first full DB run looked hung: a failing test left its second connection pool open; pools are now closed in an `after` hook.)
+- Gates: unit shared 105, design-system 14, API **262**, worker 12, web 64, scripts **12**; MariaDB **140/140**; typecheck, lint, Prettier, build, secret scans PASS. Before/after: original reproduction 3/3 on `af5336d` → 0/3; safe reproduction 0/4 on `af5336d` → 4/4 (`docs/evidence/ep05-codex-audit/`).
+- Candidate **`20261204-111547-flow-a59e555`**: rehearsal guarded migration 4 → 5 (pre-migration backup), verify 35/35, worker DISABLED 9/9, worker process killed → PM2 restart (still DISABLED), `worker-production` refused on rehearsal, new routes 401/403 without session, monitor run on rehearsal (no agent dependency, no false containment), rehearsal backup → verify → restore drill (29 tables, 5 migrations, 34 FKs, counts match), non-interference PASS.
+- Production (read-only, 11:19): `a8bc4eb`, doctor 29 PASS, worker DISABLED r0 not persisted, EMERGENCY_STOP v4, 1 ACTIVE user, 1 ACCEPTED delivery, LINE 1/300, 4 migrations (new one pending, not applied), Rich Menu V4 default, monitor task not registered. **Nothing changed in production.**
+- Docs: `EP05-INDEPENDENT-AUDIT-REMEDIATION.md`, `EP05-CODEX-REAUDIT-HANDOVER.md`, revised runbook and beta plan.
+- Next: independent re-audit. No owner deployment approval is requested before it.
+
+Real LINE messages sent in EP05: **1** (stage 4 canary). None since.

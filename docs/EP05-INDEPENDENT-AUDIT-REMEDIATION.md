@@ -7,7 +7,8 @@ changed, how it was tested and what remains. **The remediation is not deployed. 
 re-audit decides whether the findings are closed.** EP05 is not complete.
 
 - Audited candidate: `af5336d` / `20261203-232216-flow-af5336d` (not deployed; must not be).
-- Remediation commit and new candidate: see §6 (filled after the gates).
+- Remediation commit: **`a59e555`** (pushed). New candidate: **`20261204-111547-flow-a59e555`**
+  (rehearsed, not deployed).
 - Production during remediation: unchanged (§7).
 
 ## 1. Traceability
@@ -73,7 +74,23 @@ after the owner approves the reviewed release deploy.
 
 ## 4. Test evidence
 
-Filled from the final gate run (§6). Original af5336d counts for comparison: API 216, MariaDB 95.
+Final gate run on the remediation tree (commit `a59e555`), 2026-12-04:
+
+| Gate                                        | Result                                                                                                                                             |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm test`                                  | PASS — shared 105, design-system 14, **API 262** (was 216: + 35 remediation, + 11 monitor), worker 12, web 64, scripts **12** (+ 4 monitor report) |
+| `npm run test:db` (MariaDB, 5 migrations)   | PASS — **140/140** (was 95: + 35 remediation incl. second-connection concurrency, + 10 monitor)                                                    |
+| Original Codex reproductions                | before/after as §5                                                                                                                                 |
+| `npm run typecheck`, `lint`, `format:check` | PASS                                                                                                                                               |
+| `npm run build` (incl. showcase exclusion)  | PASS                                                                                                                                               |
+| `npm run check:secrets`                     | PASS (410 files); release build: configured-value scan 13 values × 867 files PASS                                                                  |
+
+Defect found and fixed during the MariaDB run (before commit): the first implementation locked the
+cohort row _after_ the send transaction's first consistent read; a concurrent owner removal then
+made MariaDB raise ER_CHECKREAD (1020) instead of a clean refusal, which would have left the row in
+SENDING and later treated it as "maybe sent". The membership row is now locked together with the
+other authorization rows before any plain read (`engine.ts` send transaction); the regression
+"removal after claim and reservation" covers it on MariaDB with a second connection.
 
 ## 5. Original reproductions — before and after
 
@@ -97,13 +114,37 @@ fixtures, clock, scripts and counts.
 
 ## 6. Release candidate, rehearsal and gates
 
-Filled after the commit (see the progress journal entry of 2026-12-04).
+| Step                                                           | Result                                                                                                                                                                                          |
+| -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Immutable build `flow-release.ps1 -Commit a59e555`             | `20261204-111547-flow-a59e555`; manifest + artifact digests; showcase excluded; file-pattern + configured-value secret scans PASS                                                               |
+| Rehearsal (`pdabliss_flow_rehearsal`, 36768/36769, not routed) | identity, **guarded migrate** (automatic pre-migration backup; applied 1 → 5 migrations, 29 tables, 34 FKs), control-init, start, **verify 35/35**                                              |
+| Worker                                                         | `worker-start,worker-verify` DISABLED **9/9**; process killed → PM2 restarted it (restarts 1, still DISABLED)                                                                                   |
+| PRODUCTION refusal                                             | `worker-production` on rehearsal: refused ("exists only for the production target"); runtime/config refusals covered by unit tests                                                              |
+| New routes without a session                                   | `GET /admin/notifications/cohort` 401, `GET /admin/monitor` 401, `POST /admin/notifications/cohort` 403 (origin/CSRF)                                                                           |
+| Monitor on rehearsal                                           | `flow-monitor.ps1 -Target rehearsal`: ran without any agent dependency; 15 checks; worker/heartbeat/mode/clock/backup/disk OK; quota UNKNOWN (no LINE token on rehearsal); no false containment |
+| Backup / restore compatibility                                 | rehearsal backup (5 migrations) → verify OK → restore drill into `pdabliss_flow_restore`: 29 tables, 5 migrations, 34 FKs, row counts match, 0 problems                                         |
+| Non-interference                                               | baseline before rehearsal vs after: **PASS** (shared PM2 apps, services, ports, 21 public hostnames unchanged; `pos-app` was already stopped)                                                   |
+
+Evidence (`D:\S2A_PROJECT\PDA_BLISS_FLOW\shared\evidence\`): `20261204-111721-verify-rehearsal.json`,
+`20261204-111755-worker-verify-rehearsal.json`, `20261204-111905-noninterference.json`,
+`20261204-111916-doctor-production.json`, `20261204-111944-rich-menu-remediation-readonly.json`;
+monitor state `shared\monitor-rehearsal\`.
 
 ## 7. Production during remediation (read-only verification)
 
-Production was only read. Not deployed, not migrated, no PM2 change, no user/membership/cohort
-change, no LINE message, Rich Menu untouched, no task registered. See the journal entry for the
-observed values.
+Production was only read (2026-12-04 11:19 +07:00). Not deployed, not migrated, no PM2 change, no
+user/membership/cohort change, no LINE message, Rich Menu untouched, no task registered.
+
+| Item               | Observed                                                                                            |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| Release            | `20261203-223608-flow-a8bc4eb`; doctor 29 PASS, 0 FAIL                                              |
+| Worker             | online, DISABLED, restarts 0, not persisted                                                         |
+| Control            | EMERGENCY_STOP v4                                                                                   |
+| Users / deliveries | 1 ACTIVE (owner); 1 delivery ACCEPTED (stage 4 canary); 0 in flight, 0 uncertain                    |
+| LINE               | 1/300; FLOW month ledger 1 (`monthUsed` — counts against any PRODUCTION budget this month, AUD-001) |
+| Migrations         | 4 applied, `20261204090000_ep05_beta_safety` pending (not applied)                                  |
+| Rich Menu          | default V4 `richmenu-461eef90…` (image SHA-256 `28af8691…`), no per-user override                   |
+| Monitor task       | not registered (doctor `monitor.schedule` INFO)                                                     |
 
 ## 8. Required owner decisions (after the independent re-audit only)
 

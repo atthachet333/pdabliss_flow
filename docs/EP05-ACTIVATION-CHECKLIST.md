@@ -285,9 +285,9 @@ real production, private chats only). Plan, limits, stop conditions and approval
 `docs/EP05-INTERNAL-BETA.md`; operations: `docs/EP05-OPERATIONS-RUNBOOK.md`; independent review:
 `docs/EP05-CODEX-REVIEW-HANDOVER.md`.
 
-| Milestone                                            | Status (2026-12-03 23:25)                                                                                                    |
+| Milestone                                            | Status (2026-12-04 11:35)                                                                                                    |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA     | NOT YET — technical work done and rehearsed (`20261203-232216-flow-af5336d`); waiting for the independent review and owner approvals |
+| A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA     | NOT YET — Codex audit NO GO on `af5336d` (withdrawn); remediation `a59e555` / `20261204-111547-flow-a59e555` rehearsed; **independent re-audit pending**, then owner approvals (`EP05-INTERNAL-BETA.md` §9) |
 | B. INTERNAL BETA IN PROGRESS                         | NOT STARTED                                                                                                                  |
 | C. EP05 FINAL ACCEPTANCE                             | NOT STARTED                                                                                                                  |
 
@@ -317,7 +317,7 @@ Item 8 (group pilot) stays outside the beta. Item 16 is the independent review.
 | 13  | Quota exhaustion and recovery            | NOT TESTED (production)   | Automated engine tests only; usage 1/300                                                                                                         |
 | 14  | Emergency stop and safe resume           | PARTIAL                   | Stage 4: owner resume 18:25, server emergency stop 18:30 (v4). Standing RUNNING never exercised                                                  |
 | 15  | Backup retention and offsite recovery    | PARTIAL                   | Nightly task + retention, verified backups, restore drills PASS. Offsite copy and recovery measurement not set up (EP04 R7)                       |
-| 16  | Independent final production review      | NOT DONE                  | To be run after items 2–15 are decided                                                                                                           |
+| 16  | Independent final production review      | IN PROGRESS               | Pre-beta audit 2026-12-03: NO GO (AUD-001 … 004). Remediated in `a59e555` (`EP05-INDEPENDENT-AUDIT-REMEDIATION.md`); re-audit pending            |
 | 17  | Refined visual release + Rich Menu V4    | PASS                      | Stage 7                                                                                                                                          |
 
 EP05 stays open until the owner decides each NOT TESTED / NOT DONE item (test, defer to a named

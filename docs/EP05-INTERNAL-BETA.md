@@ -9,47 +9,50 @@ Approved visual design is frozen (refined Sally Flex, Rich Menu V4 Sally Signatu
 
 ## 1. Milestones
 
-| Milestone                                            | Meaning                                                                                                                                                        | Status                                                                                        |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| **A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA** | Every technical, security, privacy, reliability and activation gate passed; independent review blockers resolved; beta release deployed; owner approvals given | **Not yet** — technical work done (§2); waiting for the independent review and approvals (§9) |
-| **B. INTERNAL BETA IN PROGRESS**                     | Approved participants use production under the limits and stop conditions below                                                                                | Not started                                                                                   |
-| **C. EP05 FINAL ACCEPTANCE**                         | Feedback reviewed; all P0/P1 resolved; P2/P3 documented or fixed in one batch; final production state verified                                                 | Not started                                                                                   |
+| Milestone                                            | Meaning                                                                                                                                                        | Status                                                                                                  |
+| ---------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| **A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA** | Every technical, security, privacy, reliability and activation gate passed; independent review blockers resolved; beta release deployed; owner approvals given | **Not yet** — Codex audit NO GO (2026-12-03); remediation `a59e555` done, **re-audit pending** (§2, §9) |
+| **B. INTERNAL BETA IN PROGRESS**                     | Approved participants use production under the limits and stop conditions below                                                                                | Not started                                                                                             |
+| **C. EP05 FINAL ACCEPTANCE**                         | Feedback reviewed; all P0/P1 resolved; P2/P3 documented or fixed in one batch; final production state verified                                                 | Not started                                                                                             |
 
 Nothing is marked PASS without evidence. Real-user cases not exercised during the beta stay
 "not tested" in the final report.
 
 ## 2. Technical prerequisites (status)
 
-| Prerequisite                            | Status                             | Evidence                                                                                                                                                                                                                        |
-| --------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Permanent production sending            | **Implemented, inactive**          | `d6672c3` + `af5336d`: PRODUCTION mode (owner approval bound to target + label, expiry ≤ 120 days), never on rehearsal/dev/test; worker, engine and PM2 definition each refuse otherwise                                        |
-| Durable delivery controls               | Done (EP03–EP05)                   | Persistent control row; checked inside the send transaction; EMERGENCY_STOP v4 now                                                                                                                                              |
-| Emergency stop and safe resume          | Done + extended                    | Owner Console resume needs an explicit review after EMERGENCY_STOP; server `flow-admin emergency-stop`; **new circuit breakers** set an audited EMERGENCY_STOP (hourly/daily limit, uncertain delivery, ≥ 3 failures in a tick) |
-| Notification idempotency                | Done (EP03)                        | Unique dedupe key per appointment × destination × instant; one `X-Line-Retry-Key` per delivery; tests "never pushed twice"                                                                                                      |
-| Expired reminder suppression            | Done (EP03)                        | 10-minute window, no catch-up; tests                                                                                                                                                                                            |
-| Destination authorization               | Done (EP03)                        | Fresh authorization re-check inside the send transaction (creator, recipient, workspace, destination, policy)                                                                                                                   |
-| Multi-user and workspace isolation      | Done (automated)                   | Permission matrix + MariaDB suites; real multi-user use is a beta case                                                                                                                                                          |
-| Group delivery authorization/privacy    | Done in code; **sending disabled** | PRODUCTION never sends to groups (engine constructor refuses `allowGroupPush`; group rows SUPPRESSED `group-not-enabled`)                                                                                                       |
-| LINE quota safeguards                   | Done + extended                    | Quota ledger with locked reservations; **new** monthly FLOW budget, safety reserve, hourly/daily breakers; `production-preflight` blocks when LINE remaining ≤ reserve                                                          |
-| Worker automatic recovery               | Ready, needs approval              | PM2 auto-restart with back-off (DISABLED/PRODUCTION); reboot recovery by `worker-persist` (owner-approved)                                                                                                                      |
-| Production authentication/authorization | Done                               | Stage 5 + public checks: every API 401 without session; access requests need owner approval                                                                                                                                     |
-| Backup and restore                      | Local: done. Offsite: **missing**  | §8                                                                                                                                                                                                                              |
-| Monitoring and recovery docs            | Done                               | `docs/EP05-OPERATIONS-RUNBOOK.md`; Admin Center worker/quota/control cards; `flow-admin production-status`                                                                                                                      |
-| Independent review                      | **Pending**                        | `docs/EP05-CODEX-REVIEW-HANDOVER.md`                                                                                                                                                                                            |
+| Prerequisite                            | Status                                         | Evidence                                                                                                                                                                                                                          |
+| --------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Permanent production sending            | **Implemented, inactive** — remediated         | PRODUCTION mode (owner approval bound to target + label, expiry ≤ 120 days), never on rehearsal/dev/test. **AUD-003:** only to the owner-approved beta cohort (max 5, default deny, rechecked under lock before each push)        |
+| Durable delivery controls               | Done (EP03–EP05)                               | Persistent control row; checked inside the send transaction; EMERGENCY_STOP v4 now                                                                                                                                                |
+| Emergency stop and safe resume          | Done + **remediated (AUD-002)**                | Owner Console resume needs an explicit review after EMERGENCY_STOP; first uncertain outcome stops the batch at once; durable breakers (uncertain since resume, ≥ 3 FAILED / 60 min, hourly/daily limit) counted from the database |
+| Notification idempotency                | Done (EP03)                                    | Unique dedupe key per appointment × destination × instant; one `X-Line-Retry-Key` per delivery; tests "never pushed twice"                                                                                                        |
+| Expired reminder suppression            | Done (EP03)                                    | 10-minute window, no catch-up; tests                                                                                                                                                                                              |
+| Destination authorization               | Done (EP03)                                    | Fresh authorization re-check inside the send transaction (creator, recipient, workspace, destination, policy)                                                                                                                     |
+| Multi-user and workspace isolation      | Done (automated)                               | Permission matrix + MariaDB suites; real multi-user use is a beta case                                                                                                                                                            |
+| Group delivery authorization/privacy    | Done in code; **sending disabled**             | PRODUCTION never sends to groups (engine constructor refuses `allowGroupPush`; group rows SUPPRESSED `group-not-enabled`)                                                                                                         |
+| LINE quota safeguards                   | Done + **remediated (AUD-001)**                | Quota ledger with locked reservations; monthly FLOW budget checked against the label-independent month ledger; safety reserve; hourly/daily breakers; `production-preflight` blocks when LINE remaining ≤ reserve                 |
+| Worker automatic recovery               | Ready, needs approval                          | PM2 auto-restart with back-off (DISABLED/PRODUCTION); reboot recovery by `worker-persist` (owner-approved)                                                                                                                        |
+| Production authentication/authorization | Done                                           | Stage 5 + public checks: every API 401 without session; access requests need owner approval                                                                                                                                       |
+| Backup and restore                      | Local: done. Offsite: **missing**              | §8                                                                                                                                                                                                                                |
+| Monitoring and recovery docs            | **Implemented (AUD-004)**, task needs approval | FLOW monitor (scheduled task every 5 min, Owner Console card, `ALERTS.log`, Windows event, optional owner LINE alert); revised `docs/EP05-OPERATIONS-RUNBOOK.md`                                                                  |
+| Independent review                      | **NO GO → remediated, re-audit pending**       | `docs/EP05-CODEX-INDEPENDENT-AUDIT.md`; `docs/EP05-INDEPENDENT-AUDIT-REMEDIATION.md`; `docs/EP05-CODEX-REAUDIT-HANDOVER.md`                                                                                                       |
 
-Tests on `af5336d`: unit shared 105, design-system 14, API 216, worker 12, web 64, scripts 8;
-MariaDB 95/95 (the 8 PRODUCTION engine tests also run on MariaDB); typecheck, lint, Prettier,
-secret scans. Release candidate **`20261203-232216-flow-af5336d`**: rehearsal verify 35/35,
-worker DISABLED verified, Sally images 33/33, gallery 404; `worker-production` refused on
-rehearsal (candidate `d6672c3`). `production-preflight` against real production (read-only):
-PASS — control EMERGENCY_STOP, 1 ACTIVE user, 1 private chat, 0 groups, 0 in flight, LINE 1/300,
-ledger = LINE (discrepancy 0). **Not deployed to production.**
+Audit candidate `af5336d` (`20261203-232216-flow-af5336d`) received **NO GO** (AUD-001 … AUD-003
+P1, AUD-004 P2) and must not be deployed. Remediation **`a59e555`**, candidate
+**`20261204-111547-flow-a59e555`**: unit shared 105, design-system 14, API 262, worker 12, web 64,
+scripts 12; MariaDB 140/140; typecheck, lint, Prettier, build, secret scans; rehearsal verify 35/35,
+guarded migration 4 → 5, worker DISABLED 9/9 + crash restart, PRODUCTION refused on rehearsal,
+monitor run, backup → restore drill OK, non-interference PASS. **Not deployed to production.**
+Details: `docs/EP05-INDEPENDENT-AUDIT-REMEDIATION.md`.
 
 ## 3. Participants and access
 
 - 3–5 people chosen by the owner. Each one: add the Sally LINE OA as a friend → open FLOW from the
   Rich Menu → sign in with LINE → request access → **the owner approves in the Owner Console**
   (approval creates their private Sally chat). Unknown users are never approved automatically.
+- **Two separate owner decisions:** access approval lets a person use FLOW; adding them to the
+  **beta cohort** (Owner Console → การแจ้งเตือน → ผู้ร่วมทดลอง, max 5) lets PRODUCTION send them
+  reminders. Nobody is added automatically; without a cohort nothing is sent.
 - Role: ordinary USER. No one except the owner gets administration rights.
 - Workspaces: the owner creates one family and/or one company workspace and invites the
   participants who belong there (existing invitation flow). Personal appointments stay private.
@@ -112,21 +115,26 @@ Recommended approval (conservative, fits December even in the high case):
 - daily limit **60**, hourly limit **25** (the 06:00 burst of 5 people × 3 appointments = 15)
 - approval label **internal-beta-1**, expiry **7 days + 2 days margin** after the start date
 
+The budget is counted against FLOW's month ledger for **everything** FLOW sent this month (the
+stage 4 canary already counts 1, and owner monitor alerts would count too); changing or renewing
+the approval label never resets it.
+
 When the budget or a limit is reached, reminders are not sent (recorded, never sent late) and the
 hourly/daily limits additionally set EMERGENCY_STOP for owner review. Groups would cost one
 message per member and are disabled. No paid LINE plan or service is introduced.
 
 ## 7. Stop conditions
 
-| Condition                     | Automatic                                                        | Manual (agent daily check / participant report)                           |
-| ----------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| Unexpected quota consumption  | Budget, reserve, hourly/daily breakers                           | `production-status` discrepancy (LINE used − FLOW committed) ≥ 2 → stop   |
-| Duplicate notifications       | Dedupe key + retry key prevent them by design                    | Any report of a duplicate → P0 → stop                                     |
-| Unauthorized delivery         | Send-time authorization re-check                                 | Any report → P0 → stop                                                    |
-| Privacy leakage               | Privacy-safe policy, no notes, no group sending                  | Any report → P0 → stop                                                    |
-| Clock synchronization failure | Dispatch holds without a healthy LINE time sample                | Doctor `time.offset` ≥ 1 s → stop                                         |
-| Repeated worker errors        | ≥ 3 failed deliveries in one tick → EMERGENCY_STOP; PM2 back-off | Worker restarts > 3/day or error-log lines → investigate, stop if unclear |
-| Uncertain delivery state      | Any DELIVERY_UNCERTAIN → EMERGENCY_STOP                          | Review before resume                                                      |
+| Condition                     | Automatic                                                                                        | Manual (agent daily check / participant report)                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
+| Unexpected quota consumption  | Budget (month ledger), reserve, hourly/daily breakers; monitor: discrepancy ≥ 3 → EMERGENCY_STOP | Monitor WARNING at 1–2; no manual broadcasts from LINE OA Manager during the beta |
+| Duplicate notifications       | Dedupe key + retry key prevent them by design                                                    | Any report of a duplicate → P0 → stop                                             |
+| Unauthorized delivery         | Send-time authorization re-check                                                                 | Any report → P0 → stop                                                            |
+| Privacy leakage               | Privacy-safe policy, no notes, no group sending                                                  | Any report → P0 → stop                                                            |
+| Clock synchronization failure | Dispatch holds without a healthy LINE time sample                                                | Doctor `time.offset` ≥ 1 s → stop                                                 |
+| Repeated worker errors        | ≥ 3 FAILED within 60 min (durable, across ticks/restarts) → EMERGENCY_STOP; PM2 back-off         | Monitor WARNING on restarts ≥ 5 or stale heartbeat → investigate, stop if unclear |
+| Uncertain delivery state      | First DELIVERY_UNCERTAIN → EMERGENCY_STOP at once, rest of the batch released                    | Review before resume                                                              |
+| Recipient outside the cohort  | Not sent (`not-in-beta-cohort`); cohort > 5 → EMERGENCY_STOP                                     | Any delivery to a non-participant → P0                                            |
 
 "Stop" = `flow-admin emergency-stop` (or Owner Console), worker stays up, nothing is sent until
 the owner reviews and resumes. Full procedures: `docs/EP05-OPERATIONS-RUNBOOK.md`.
@@ -149,22 +157,28 @@ the owner reviews and resumes. Full procedures: `docs/EP05-OPERATIONS-RUNBOOK.md
 3. Reboot recovery depends on approving `worker-persist`; without it a reboot stops reminders
    until the agent restarts the worker.
 4. LINE renders Flex with the phone's own font; minor layout differences are possible.
-5. Single server, single worker; no paid monitoring — the agent's daily check plus the Admin
-   Center are the monitoring.
+5. Single server, single worker; no paid monitoring. The FLOW monitor (once its task is approved)
+   alerts in the Owner Console, `ALERTS.log` and the Windows event log; a LINE alert to the owner
+   only if separately approved. If the database is down, only the local log/event exist.
+6. A new approval label starts with an empty cohort (deliberate); the owner re-adds participants.
 
 ## 9. Owner approvals needed (in order)
 
-1. **Independent review** — run Codex on `docs/EP05-CODEX-REVIEW-HANDOVER.md`; all beta-blocking
-   findings fixed and re-verified.
-2. **`Approve beta release deploy`** — deploys the reviewed release (worker DISABLED, EMERGENCY_STOP;
-   nothing sent).
-3. **`Approve worker persistence`** — reboot recovery for the worker.
-4. **`Approve production sending internal-beta-1 budget 200 until <yyyy-MM-dd>`** — starts the
+Nothing below is requested before the independent re-audit returns GO / GO WITH CONDITIONS.
+
+1. **Independent re-audit** — Codex on `docs/EP05-CODEX-REAUDIT-HANDOVER.md` (remediation of
+   AUD-001 … AUD-004).
+2. **`Approve beta release deploy`** — deploys the re-audited candidate including the additive
+   migration `20261204090000_ep05_beta_safety` (worker DISABLED, EMERGENCY_STOP; nothing sent).
+3. **`Approve FLOW monitor task`** — registers the 5-minute FLOW-only monitor task. Optional:
+   **`Approve monitor LINE alerts`** (≤ 5 owner alerts/day; spends LINE quota and FLOW budget).
+4. **`Approve worker persistence`** — reboot recovery for the worker.
+5. **`Approve production sending internal-beta-1 budget 200 until <yyyy-MM-dd>`** — starts the
    PRODUCTION worker with the §6 limits (delivery still EMERGENCY_STOP).
-5. **Accept the §8 risks** (one sentence is enough, e.g. "I accept the beta risks in §8").
-6. **Participants** — names/roles to the agent only if helpful; approval happens in the Owner
-   Console when each person requests access.
-7. **Resume delivery** in the Owner Console (Admin → การแจ้งเตือน → resume, with review) — the
+6. **Cohort** — approve each participant's access, then add the 3–5 participants to the beta
+   cohort in the Owner Console (this is the explicit cohort approval).
+7. **Accept the §8 risks** (one sentence is enough, e.g. "I accept the beta risks in §8").
+8. **Resume delivery** in the Owner Console (Admin → การแจ้งเตือน → resume, with review) — the
    moment the beta starts.
 
 Group sending, a group pilot and offsite backup remain separate decisions.
