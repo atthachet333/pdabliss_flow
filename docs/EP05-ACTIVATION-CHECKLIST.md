@@ -285,9 +285,9 @@ real production, private chats only). Plan, limits, stop conditions and approval
 `docs/EP05-INTERNAL-BETA.md`; operations: `docs/EP05-OPERATIONS-RUNBOOK.md`; independent review:
 `docs/EP05-CODEX-REVIEW-HANDOVER.md`.
 
-| Milestone                                            | Status (2026-12-04 11:35)                                                                                                    |
+| Milestone                                            | Status (2026-12-04 12:35)                                                                                                    |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA     | NOT YET — Codex audit NO GO on `af5336d` (withdrawn); remediation `a59e555` / `20261204-111547-flow-a59e555` rehearsed; **independent re-audit pending**, then owner approvals (`EP05-INTERNAL-BETA.md` §9) |
+| A. PRODUCTION READY FOR CONTROLLED INTERNAL BETA     | **TECHNICALLY READY** (2026-12-04 12:23) — re-audit CONDITIONAL GO; `20261204-111547-flow-a59e555` deployed, migration applied, monitor task + worker persistence active, EMERGENCY_STOP; awaiting cohort enrolment, risk acceptance and the sending approval (`EP05-BETA-ACTIVATION.md`) |
 | B. INTERNAL BETA IN PROGRESS                         | NOT STARTED                                                                                                                  |
 | C. EP05 FINAL ACCEPTANCE                             | NOT STARTED                                                                                                                  |
 
@@ -313,15 +313,24 @@ Item 8 (group pilot) stays outside the beta. Item 16 is the independent review.
 | 9   | Recurring appointments                   | NOT TESTED (production)   | Automated (EP02 series) only                                                                                                                     |
 | 10  | Bill reminders                           | NOT TESTED (production)   | Automated + 144-payload check of the deployed build; no real bill reminder sent                                                                  |
 | 11  | Safe permanent worker activation         | NOT AUTHORIZED            | PRODUCTION mode refused in code (requirement 3); the single-message canary authorization has expired                                            |
-| 12  | Automatic worker recovery after restart  | NOT DONE                  | Worker deliberately not persisted; needs approval, heartbeat alert, reboot drill (requirement 4)                                                 |
+| 12  | Automatic worker recovery after restart  | PARTIAL                   | 2026-12-04: worker persisted (DISABLED) + PM2 crash restart verified + monitor heartbeat alerting; **no real server reboot test** |
 | 13  | Quota exhaustion and recovery            | NOT TESTED (production)   | Automated engine tests only; usage 1/300                                                                                                         |
 | 14  | Emergency stop and safe resume           | PARTIAL                   | Stage 4: owner resume 18:25, server emergency stop 18:30 (v4). Standing RUNNING never exercised                                                  |
 | 15  | Backup retention and offsite recovery    | PARTIAL                   | Nightly task + retention, verified backups, restore drills PASS. Offsite copy and recovery measurement not set up (EP04 R7)                       |
-| 16  | Independent final production review      | IN PROGRESS               | Pre-beta audit 2026-12-03: NO GO (AUD-001 … 004). Remediated in `a59e555` (`EP05-INDEPENDENT-AUDIT-REMEDIATION.md`); re-audit pending            |
+| 16  | Independent final production review      | PRE-BETA DONE             | Audit NO GO → remediation → re-audit **CONDITIONAL GO** (2026-12-04). Final acceptance review after the beta (milestone C) |
 | 17  | Refined visual release + Rich Menu V4    | PASS                      | Stage 7                                                                                                                                          |
 
 EP05 stays open until the owner decides each NOT TESTED / NOT DONE item (test, defer to a named
 episode, or accept the risk).
+
+## Closing backlog (non-blocking, from the re-audit)
+
+- **REAUD-001 (P2):** make the automatic EMERGENCY_STOP and its audit one transaction (or reconcile
+  an unaudited stop); MemoryStore + MariaDB failure injection. Until then a stop without a matching
+  audit entry is reviewed as an incident before resume.
+- **REAUD-002 (P2):** monitor LINE alerts — count recipient messages in a durable rolling window,
+  reserve/settle per recipient, mark alerted only on a defined success. Alerts stay disabled.
+- Offsite backup and a measured full recovery; a planned server-reboot test of PM2 resurrection.
 
 ## Remaining requirements after EP05 activation (not authorized; each needs its own decision)
 

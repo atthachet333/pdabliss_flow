@@ -147,6 +147,9 @@ by hand.
 - Rich Menu → EP03: `rich-menu.js set-default richmenu-961bb231bfc1262c1952a3b1c3f91874 --execute --confirm=richmenu-961bb231bfc1262c1952a3b1c3f91874`.
 - Database: restore only into `pdabliss_flow_restore` (drill); a production restore is an owner
   decision with the delivery control at EMERGENCY_STOP.
+- Rehearsal processes (`flow-reh-*`) must be stopped (`-Target rehearsal -Step worker-stop,stop`)
+  before a production `persist` / `worker-persist`, otherwise the gate refuses to save them into the
+  shared list (observed 2026-12-04).
 - Monitor task removal: `scripts\flow-monitor-task.ps1 -Unregister` (only that task).
 
 ## 12. Backups

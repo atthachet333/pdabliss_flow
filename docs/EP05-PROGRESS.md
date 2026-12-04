@@ -591,3 +591,15 @@ Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
 - Next: independent re-audit. No owner deployment approval is requested before it.
 
 Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
+
+## Session 6 (continued) — 2026-12-04 12:01–12:35 +07:00 — Re-audit CONDITIONAL GO; beta release deployed, monitor and worker persistence active
+
+- Codex targeted re-audit (`docs/EP05-CODEX-INDEPENDENT-REAUDIT.md`, 12:01): **CONDITIONAL GO**. AUD-001 and AUD-003 closed; AUD-002 and AUD-004 partially resolved with new P2 **REAUD-001** (automatic stop + audit not atomic) and **REAUD-002** (optional monitor LINE alert cap/delivery tracking). Report committed unchanged (`018ee34`).
+- Owner approvals: "Approve beta release deploy", "Approve FLOW monitor task", "Approve worker persistence". Not approved / not done: production sending, monitor LINE alerts, group sending, participant enrolment.
+- Deployed the re-audited candidate `20261204-111547-flow-a59e555` unchanged (digests = manifest = re-audit). Fresh backup verified + restore drill; worker stopped; guarded migration applied `20261204090000_ep05_beta_safety` (5 migrations, 29 tables, 34 FKs, data preserved, cohort/monitor tables empty); verify 33/33; promoted; persist (first refused by its gate because of my own `flow-reh-*` rehearsal processes → rehearsal stopped, re-run PASS); worker DISABLED 9/9. Public checks: health, 401 boundaries incl. new routes, webhook 401/401/200/403, Sally 33/33, Flex 144/144.
+- Monitor task registered (SYSTEM, 5 min, PT4M, IgnoreNew, no owner alerts). First scheduled cycle 12:21:17: result 0, INFO, 15 checks, nothing contained; Admin Center data not stale, 0 incidents.
+- Worker persistence: dump backed up; only `flow-worker` (DISABLED, no secrets) added; 25 other saved apps identical. Worker-only crash recovery verified (restarted DISABLED; control still EMERGENCY_STOP). No reboot performed.
+- Final: doctor 30 PASS; EMERGENCY_STOP v4; LINE 1/300; deliveries {ACCEPTED: 1}; Rich Menu V4 unchanged; non-interference: only the stopped FLOW rehearsal ports differ.
+- Status: **PRODUCTION TECHNICALLY READY FOR CONTROLLED INTERNAL BETA — AWAITING COHORT ENROLLMENT, RISK ACCEPTANCE AND OWNER SENDING ACTIVATION.** Handover: `docs/EP05-BETA-ACTIVATION.md`.
+
+Real LINE messages sent in EP05: **1** (stage 4 canary). None since.
